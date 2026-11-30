@@ -95,6 +95,18 @@ def _specs(agent) -> list:
             if k.startswith(pre) and r.get("unit") in ("abs", "pctE")]
 
 
+def _age_sodium(specs: list, age) -> list:
+    """[2026-11-30] 연구팀 결정: 나트륨은 KDRI 2025 나이별 만성질환위험감소섭취량(65~74세 1,900 · 75세 이상 1,800 mg/일) ÷ 3.
+    질환 기준(고혈압학회 667 · 당뇨병학회 767 · 식약처 규격 800/1,350 mg/끼)이 이보다 느슨하면 나이별 값으로 바꿔 보여 준다
+    (종합에서도 가장 엄격한 값이 나이별 값이 되므로 결과는 같고, 영역 화면·LLM 에 느슨한 값이 보이지 않게 함)"""
+    from ..sodium_config import meal_sodium_max_for_age
+    lim = meal_sodium_max_for_age(int(age or 80))
+    for s in specs:
+        if s.nutrient == "sodium" and s.bound == "max" and s.unit == "abs" and s.value > lim:
+            s.value, s.source = lim, "KDRI2025"
+    return specs
+
+
 def strictest(prefixes, nutrient: str, bound: str):
     """요약 문구용: 여러 출처 중 가장 엄격한 절대값 (열량 비율 기준은 제외)"""
     vals = [r["value"] for k, r in rules()["constraints"].items()
@@ -200,16 +212,16 @@ class BodyAgent(DomainAgent):
 # ─────────────────────────── 당뇨 ───────────────────────────
 class DiabetesAgent(DomainAgent):
     NAME, LABEL = "diabetes", "당뇨"
-    CONTEXT_KEYS = ("diseases", "dx_diabetes", "medications", "intake_rate", "cmt_diabetic")
+    CONTEXT_KEYS = ("diseases", "dx_diabetes", "medications", "intake_rate", "cmt_diabetic", "age")   # age: 나이별 나트륨 (2026-11-30)
 
     def applicable(self, c):
         return _has(c.get("diseases"), "당뇨") or (c.get("dx_diabetes") or 0) >= 1
 
     def assess(self, c):
         a = self._a()
-        a.constraints += _specs(self)          # 식단형 규격 + 당뇨병학회 (더 엄격한 값은 종합에서)
+        a.constraints += _age_sodium(_specs(self), c.get("age"))   # 식단형 규격 + 당뇨병학회, 나트륨은 KDRI 나이별 (더 엄격한 값은 종합에서)
         sp = C("diabetes.sugar_max")["value"]
-        a.issues.append(self.issue(code="sugar_control", title=f"당류 관리 (끼니 열량의 {sp * 100:.0f}% 이하)", **SC("sugar_control"),
+        a.issues.append(self.issue(code="sugar_control", title=f"당류 관리 (끼니 열량의 {sp * 100:.0f}% 이내)", **SC("sugar_control"),
                                    nutrients=["sugar"], action="limit", evidence=["당뇨 진단"],
                                    source="KDA_DM_2025"))
         on_drug = _has(c.get("medications"), "당뇨")
@@ -224,6 +236,13 @@ class DiabetesAgent(DomainAgent):
 
 
 # ─────────────────────────── 고혈압 ───────────────────────────
+def _na_meal(age) -> float:
+    """요약 문구용 끼니 나트륨 상한 (값, 출처): 고혈압 기준과 KDRI 2025 나이별 기준 중 더 엄격한 값"""
+    from ..sodium_config import meal_sodium_max_for_age
+    htn, kd = strictest(("hypertension",), "sodium", "max"), meal_sodium_max_for_age(int(age or 80))
+    return (kd, "KDRI 2025 나이별") if kd <= htn else (htn, "고혈압학회")
+
+
 class HypertensionAgent(DomainAgent):
     NAME, LABEL = "hypertension", "고혈압"
     CONTEXT_KEYS = ("diseases", "dx_hypertension", "sbp", "dbp", "medications", "na_day", "k_day", "age", "cmt_seasoning")
@@ -239,7 +258,7 @@ class HypertensionAgent(DomainAgent):
         dx = dx_rec or by_bp                 # 진단 기록이 없어도 혈압 기준을 넘으면 고혈압으로 판단
         a.outputs["hypertension_by_bp"] = by_bp and not dx_rec
         if dx:
-            a.constraints += _specs(self)      # 식단형 규격 + 고혈압학회 (더 엄격한 값은 종합에서)
+            a.constraints += _age_sodium(_specs(self), c.get("age"))   # 식단형 규격 + 고혈압학회, 나트륨은 KDRI 나이별
         stage = None
         if sbp or dbp:
             stage = 2 if ((sbp or 0) >= T("sbp_stage2") or (dbp or 0) >= T("dbp_stage2")) else 1 if by_bp else 0
@@ -262,7 +281,7 @@ class HypertensionAgent(DomainAgent):
                                        **SC("potassium_low"), nutrients=["potassium"], action="increase",
                                        evidence=[f"목측 섭취 {c['k_day']:.0f}mg/일"], source="KSH_HTN_2026"))
         a.summary = ("혈압 기준 고혈압 (진단 기록 없음) · " if a.outputs["hypertension_by_bp"] else "") + \
-                    (f"나트륨 ≤{strictest(('hypertension',), 'sodium', 'max'):,.0f}mg/끼(나이별 KDRI 가 더 엄격하면 그 값) · "
+                    (f"나트륨 ≤{_na_meal(c.get('age'))[0]:,.0f}mg/끼({_na_meal(c.get('age'))[1]}) · "
                      f"칼륨 ≥{strictest(('hypertension',), 'potassium', 'min'):.0f}mg · "
                      f"식이섬유 ≥{strictest(('hypertension',), 'fiber', 'min'):.0f}g (식단형 규격·고혈압학회 중 더 엄격한 값)") + \
                     (f" · {bp_txt}" if bp_txt else "")
