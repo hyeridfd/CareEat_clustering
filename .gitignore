@@ -26,3 +26,6 @@ backend/results/
 # 식단 설계 후보 풀 작업 중 백업·중간 산출물 (2026-11-25)
 backend/diet/data/_backup_*/
 backend/diet/data/pool_recipes.json
+
+# 점검·실험 리포트 (2026-11-30) — 어르신 ID가 든 복구 백업 등이 생기므로 커밋하지 않음
+backend/scripts/reports/
