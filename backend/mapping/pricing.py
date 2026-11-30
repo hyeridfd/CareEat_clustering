@@ -3,6 +3,7 @@
 
 1. 대상: 승인된 상품(auto_approved·approved) 중 오늘 판매 중인 것
    = 공급사별 최신 단가표에 있는 상품 (그 단가표가 기준일로부터 3일 이내일 때. 크롤링이 늦은 공급사도 가격이 비지 않게)
+     현대그린푸드는 config.STALE_DAYS_BY_SUPPLIER 로 기간 제한 없이 가장 최근 단가표 사용 (계정 정지 대응)
 2. g당 가격 = 세금 포함 단가 ÷ 포장 중량(g)  (부피는 밀도, 개수는 개당 중량으로 환산. 환산 불가면 제외)
 3. 이상값 제외: 기준 중앙값의 1/3 미만 또는 5배 초과 → 빼고 검수로 (규격 해석 오류일 가능성)
    기준 = 그 식재료의 오늘 승인 상품 중앙값(3개 이상일 때) → 아니면 같은 식품대분류 중앙값('미분류' 제외)
@@ -34,7 +35,7 @@ def decide(day: date, mapping: pd.DataFrame, products: pd.DataFrame, ings: list[
     parts = []
     for sup, g in products.groupby("supplier"):
         sday = g["last_seen"].max()
-        if sday is not None and sday <= day and (day - sday).days < C.STALE_DAYS:
+        if C.is_fresh(sup, sday, day):            # 공급사별 예외는 config.STALE_DAYS_BY_SUPPLIER
             parts.append(g[g["last_seen"] == sday])
     today = pd.concat(parts) if parts else products.iloc[0:0]
     j = m.merge(today, on=["supplier", "item_cd"], how="inner")

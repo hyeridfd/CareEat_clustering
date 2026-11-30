@@ -182,20 +182,24 @@ function CostCoverage({ c }) {
   return (<>{exLine}
     <div className="mb-4 rounded-xl bg-amber-50 px-4 py-3 text-sm">
       <p className="font-bold text-amber-900">
-        가격 없는 식재료 {c.n_missing.toLocaleString()}개
+        공급사 가격 없는 식재료 {c.n_missing.toLocaleString()}개
         <span className="ml-2 font-normal text-amber-800">
-          메뉴 {c.menus_total}개 중 모든 재료에 가격이 있는 메뉴 {c.menus_priced}개 · 이 재료들은 0원으로 계산되어 끼니 재료비({c.meal_cost?.toLocaleString()}원)가 실제보다 낮습니다
+          메뉴 {c.menus_total}개 중 모든 재료에 공급사 가격이 있는 메뉴 {c.menus_priced}개
+          {c.coverage_pct != null ? ` · 가격 커버리지 ${c.coverage_pct}% (재료 중량 기준)` : ''}
+          {c.imputed ? ' · 이 재료들은 추정 가격(같은 식품군 중앙값 → 예전 소매 시세 → 전체 중앙값)으로 계산했습니다'
+            : ` · 이 재료들은 0원으로 계산되어 끼니 재료비(${c.meal_cost?.toLocaleString()}원)가 실제보다 낮습니다`}
         </span>
       </p>
       <div className="mt-2 max-h-56 overflow-auto">
         <table className="w-full text-xs">
-          <thead className="text-amber-900"><tr><th className="text-left py-0.5">식재료</th><th className="text-right">나온 끼니</th><th className="text-right">사용량(1인 합)</th><th className="text-left pl-3">쓰인 메뉴</th></tr></thead>
+          <thead className="text-amber-900"><tr><th className="text-left py-0.5">식재료</th><th className="text-right">나온 끼니</th><th className="text-right">사용량(1인 합)</th><th className="text-left pl-3">계산한 가격</th><th className="text-left pl-3">쓰인 메뉴</th></tr></thead>
           <tbody>
             {c.missing.map((d) => (
               <tr key={d.재료} className="border-t border-amber-100">
                 <td className="py-0.5 font-semibold text-navy-900">{d.재료}</td>
                 <td className="text-right tabular-nums">{d.끼니수}</td>
                 <td className="text-right tabular-nums">{d.사용량_g.toLocaleString()}g</td>
+                <td className="pl-3 whitespace-nowrap text-amber-900">{d.추정 || '0원'}</td>
                 <td className="pl-3 text-muted truncate max-w-[22rem]">{d.메뉴.join(', ')}</td>
               </tr>
             ))}
@@ -499,7 +503,7 @@ export default function DietDesign({ facilityPlan = false }) {
             ))}
           </div>
           <label className="flex items-center gap-1.5 text-xs font-semibold text-navy-700"
-            title="어르신 1인 한 끼 목표 식재료비입니다 (인건비·운영비 제외). 최적화는 28일 재료비가 이 금액의 95~100%에 가까운 식단을 찾습니다. 너무 싸도(목표보다 모자라면) 점수가 나빠지고, 넘치면 2배 더 나빠집니다. 비우면 기본값(10,000원)을 씁니다.">
+            title="어르신 1인 한 끼 식재료비 상한입니다 (인건비·운영비 제외). 28일 재료비가 (식단가 × 84끼)를 넘으면 f2 비용 점수가 가파르게 나빠지고, 예산 안(70~100%)이면 벌점이 없습니다. 예산의 70% 아래로 너무 싼 식단에만 약한 벌점이 있습니다. 비우면 기본값(10,000원)을 씁니다.">
             끼니당 식단가
             <input type="number" min="300" max="50000" step="100" value={budget} onChange={(e) => setBudget(e.target.value)}
               placeholder="10000" className="w-20 rounded-lg border border-navy-100 px-2 py-1 text-xs font-normal tabular-nums" />원
@@ -1003,7 +1007,8 @@ function MenuTab({ run, onApprove, onEdited, onRerun, setErr }) {
             return (<>
               <Stat label="f1 영양 위반 ↓" value={f1} sub="낮을수록 좋음 · 0.3 이하 목표" tone={f1 <= 0.3 ? 'bg-emerald-50' : 'bg-amber-50'} />
               <Stat label="f2 비용 ↓" value={f2} sub={(m.cost_coverage?.budget_per_meal ? `식단가 ${m.cost_coverage.budget_per_meal.toLocaleString()}원 · 끼니 재료비 ${m.cost_coverage.meal_cost?.toLocaleString()}원(가격 있는 재료만${m.cost_coverage.price_source === 'supplier' ? ' · 공급사 최저가' : ' · 예전 소매 시세'}) · ` : '')
-                + (m.objective_parts?.f2 ? `예산 사용 ${Math.round(m.objective_parts.f2['예산 사용률'] * 100)}%${m.objective_parts.f2['목표 구간'] ? ` (목표 ${Math.round(m.objective_parts.f2['목표 구간'][0] * 100)}~100%)` : ''} · ` : '')
+                + (m.objective_parts?.f2 ? `예산 사용 ${Math.round(m.objective_parts.f2['예산 사용률'] * 100)}%${m.objective_parts.f2['목표 구간'] ? ` (벌점 없음 ${Math.round(m.objective_parts.f2['목표 구간'][0] * 100)}~100%)` : ''} · ` : '')
+                + (m.cost_coverage?.coverage_pct != null ? `가격 커버리지 ${m.cost_coverage.coverage_pct}% · ` : '')
                 + (m.inventory_unused != null ? `재고 미활용 ${m.inventory_unused}` : '재고 미입력')} />
               {isNew ? (<>
                 <Stat label="f3 반복·편중 ↓" value={sel['f3_다양성']} sub={`낮을수록 다양함 · 반복 ${p3['14일 반복'] ?? '–'} · 편중 ${p3['편중(1-Simpson)'] ?? '–'}`} />

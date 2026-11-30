@@ -22,6 +22,8 @@ moead.py  ─  MOEA/D (numpy만 사용, 서버판)
 
 minimize() 의 입출력은 nsga2.minimize() 와 같다 → (X 비지배해, F 비지배해, X 전체, F 전체), F 는 원래 척도 4개 목적.
 """
+import os
+
 import numpy as np
 
 CX_PROB = 0.9
@@ -30,6 +32,7 @@ N_NEIGHBORS = 30                  # 이웃 수 T (격자 탐색 최적값)
 MUT_GENES = 1.0                   # 염색체당 평균 변이 유전자 수 (격자 탐색 최적값)
 REF_PARTITIONS = {1: 1, 2: 90, 3: 12, 4: 7, 5: 5}   # 목적 수 → Das–Dennis 분할 수 (2목적 91개 · 3목적 91개 · 4목적 120개)
 N_SCALE = 500                     # 척도 추정용 무작위 해 수
+F1_CAP = float(os.getenv("DIET_F1_CAP", "0.3")) if os.getenv("DIET_F1_CONSTRAINT", "1") != "0" else None
 ACTIVE_EPS = 1e-9                 # 이보다 변동이 작은 목적은 상수로 본다
 DROPPABLE = (1,)                  # 상수일 때 분해에서 뺄 수 있는 목적 — f2 비용만
 
@@ -55,8 +58,11 @@ def budget_of(pop_size: int, n_gen: int) -> int:
 
 
 def minimize(problem, budget=22650, seed=42, n_neighbors=N_NEIGHBORS, mut_genes=MUT_GENES,
-             cx_prob=CX_PROB, delta=DELTA, progress=None, **_):
-    """→ (X 비지배해, F 비지배해, X 전체, F 전체)   budget: 평가 횟수(척도 추정용 N_SCALE 회 제외)"""
+             cx_prob=CX_PROB, delta=DELTA, progress=None, f1_cap=F1_CAP, **_):
+    """→ (X 비지배해, F 비지배해, X 전체, F 전체)   budget: 평가 횟수(척도 추정용 N_SCALE 회 제외)
+    f1_cap: [2026-11-30] 영양 위반 f1 이 이 값 이하인 해를 '실행 가능'으로 보고 우선한다 (None 이면 끔).
+      이웃 교체 규칙(제약 지배): 둘 다 실행 가능 → 체비쇼프 값 비교 · 하나만 가능 → 가능한 쪽 · 둘 다 불가능 → 위반(f1 − cap)이 작은 쪽.
+      돌려주는 비지배해도 실행 가능 해가 있으면 그 안에서만 고른다 — 어떤 비용 정의를 써도 'f1 통과 0%' 후보가 나오지 않게."""
     rng = np.random.default_rng(seed)
     ub = np.asarray(problem.xu, dtype=int) + 1
     n_var = len(ub)
@@ -85,6 +91,8 @@ def minimize(problem, budget=22650, seed=42, n_neighbors=N_NEIGHBORS, mut_genes=
     F = np.array([ev(x) for x in X])
     Z = scale(F)
     ideal = Z.min(0)
+    cv_of = (lambda f1: np.maximum(0.0, np.asarray(f1, dtype=float) - f1_cap)) if f1_cap is not None else (lambda f1: np.zeros_like(np.asarray(f1, dtype=float)))
+    CV = cv_of(F[:, 0])
     n_gen = max(1, (int(budget) - N) // N)
 
     for g in range(n_gen):
@@ -108,17 +116,23 @@ def minimize(problem, budget=22650, seed=42, n_neighbors=N_NEIGHBORS, mut_genes=
             nb = B[k]
             g_old = (np.abs(Z[nb] - ideal) * Wd[nb]).max(1)
             g_new = (np.abs(zc - ideal) * Wd[nb]).max(1)
-            better = nb[g_new < g_old]
+            cv_new, cv_old = float(cv_of(fc[0])), CV[nb]
+            win = np.where((cv_new == 0) & (cv_old == 0), g_new < g_old,
+                           np.where(cv_new == cv_old, g_new < g_old, cv_new < cv_old))
+            better = nb[win]
             if len(better):
                 X[better] = child
                 F[better] = fc
                 Z[better] = zc
+                CV[better] = cv_new
         if progress and (g % 10 == 0 or g == n_gen - 1):
             progress(g + 1, n_gen, float(F[:, 0].min()))
 
     # ④ 최종 집단의 비지배해 (중복 제거)
     _, uniq = np.unique(X, axis=0, return_index=True)
     uniq = np.sort(uniq)
+    if f1_cap is not None and (CV[uniq] == 0).any():       # 실행 가능 해가 있으면 그 안에서만
+        uniq = uniq[CV[uniq] == 0]
     Xu, Fu = X[uniq], F[uniq]
     le = (Fu[:, None, :] <= Fu[None, :, :]).all(-1)
     lt = (Fu[:, None, :] < Fu[None, :, :]).any(-1)

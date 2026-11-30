@@ -312,7 +312,15 @@ def supplier_prices(force: bool = False) -> tuple[dict | None, str | None, str |
     if not force and _PRICE_CACHE["prices"] is not None and _t.time() - _PRICE_CACHE["at"] < PRICE_TTL:
         return _PRICE_CACHE["prices"], _PRICE_CACHE["date"], None
     try:
-        from dependencies import get_supabase
+        try:
+            from dependencies import get_supabase
+        except ImportError:                      # 실험 스크립트 등 fastapi 없이 돌릴 때 — supabase 만으로 연결
+            def get_supabase():
+                from supabase import create_client
+                url, key = os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY")
+                if not url or not key:
+                    raise RuntimeError("SUPABASE_URL / SUPABASE_KEY 환경변수가 없습니다 (backend/.env 확인)")
+                return create_client(url, key)
         try:
             from mapping.config import OPTIMIZE_COL as col
         except Exception:
@@ -338,6 +346,52 @@ def supplier_prices(force: bool = False) -> tuple[dict | None, str | None, str |
         return None, None, str(e)[:200]
 
 
+# [2026-11-30] 공급사 가격이 없는 재료를 0원으로 두지 않고 추정 가격으로 채운다 (DIET_IMPUTE_PRICE=0 이면 끔)
+#   순서: ① 같은 식품대분류(식약처) 공급사 g당 가격 중앙값 (가격 있는 재료 5개 이상일 때)
+#         ② 예전 소매 시세(data/ingredient_prices.json, 이름 기준)
+#         ③ 공급사 g당 가격 전체 중앙값
+#   '상품 아님'(육수·국물 등 조리 중간물)은 채우지 않는다(0원). 메뉴마다 공급사 가격으로 덮인 중량 비율을 남겨
+#   화면에 '가격 커버리지(%)'로 보여 준다.
+IMPUTE_PRICE = os.getenv("DIET_IMPUTE_PRICE", "1") != "0"
+_ING_CAT: dict | None = None
+
+
+def _ingredient_categories() -> dict:
+    """식재료ID → 식약처 식품대분류 (매핑 대상 목록 mapping/data/공급사매핑_대상_식재료.xlsx)"""
+    global _ING_CAT
+    if _ING_CAT is None:
+        _ING_CAT = {}
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mapping", "data", "공급사매핑_대상_식재료.xlsx")
+        try:
+            d = pd.read_excel(path, usecols=["식재료ID", "식품대분류"])
+            _ING_CAT = dict(zip(d["식재료ID"].astype(str), d["식품대분류"].astype(str)))
+        except Exception:
+            pass
+    return _ING_CAT
+
+
+def _imputer(prices: dict):
+    """(원재료명, 식재료ID) → (추정 g당 가격, 방법)"""
+    from .build_pool import default_paths, load_prices, price_per_g
+    cats = _ingredient_categories()
+    by_cat: dict = {}
+    for iid, p in prices.items():
+        by_cat.setdefault(cats.get(iid, ""), []).append(p)
+    med = {c: float(np.median(v)) for c, v in by_cat.items() if c and len(v) >= 5}
+    overall = float(np.median(list(prices.values()))) if prices else None
+    legacy = load_prices(default_paths()["prices"])
+
+    def f(name: str, iid: str):
+        c = cats.get(iid)
+        if c in med:
+            return med[c], f"{c} 중앙값"
+        p = price_per_g(legacy, name)
+        if p is not None:
+            return p, "예전 소매 시세"
+        return overall, "전체 중앙값"
+    return f
+
+
 def apply_supplier_prices(pool: dict, exclude_unpriced: bool | None = None) -> dict:
     """pool.json 메뉴의 cost(·_raw.cost)를 공급사 가격으로 바꾼다 — apply_sodium_adjustment(배식 비율) 전에 부른다."""
     if os.getenv("DIET_PRICE_SOURCE", "supplier") == "legacy":
@@ -348,21 +402,30 @@ def apply_supplier_prices(pool: dict, exclude_unpriced: bool | None = None) -> d
         PRICE_INFO.update({"source": "legacy", "date": None, "n_prices": 0, "error": err})
         return pool
     n_menu = n_full = 0
+    impute = _imputer(prices) if IMPUTE_PRICE else None
     for ms in pool.values():
         for m in ms:
             ings, ids = m.get("ingredients") or {}, m.get("ingredient_ids") or {}
             if not ings:
                 continue
-            cost, lack, lack_g, tot_g = 0.0, [], 0.0, 0.0
+            cost, lack, lack_g, tot_g, est = 0.0, [], 0.0, 0.0, {}
             for name, g in ings.items():
                 iid = ids.get(name, "")
-                tot_g += float(g or 0)
                 p = prices.get(iid)
                 if p is not None:
                     cost += float(g or 0) * p
+                    tot_g += float(g or 0)
                 elif not _not_product(name, iid):
                     lack.append(name)
                     lack_g += float(g or 0)
+                    tot_g += float(g or 0)
+                    if impute is not None:                  # 0원으로 두지 않고 추정 가격으로
+                        ep, how = impute(name, iid)
+                        if ep is not None:
+                            cost += float(g or 0) * ep
+                            est[name] = how
+            m["cost_estimated"] = est
+            m["cost_priced_g"], m["cost_total_g"] = round(tot_g - lack_g, 2), round(tot_g, 2)
             m["cost"] = round(cost)
             if isinstance(m.get("_raw"), dict):
                 m["_raw"]["cost"] = round(cost)
@@ -389,7 +452,8 @@ def apply_supplier_prices(pool: dict, exclude_unpriced: bool | None = None) -> d
             excluded[cat] = {"before": len(ms), "after": len(keep), "kept_incomplete": short}
             pool[cat] = keep
     PRICE_INFO.update({"source": "supplier", "date": day, "n_prices": len(prices), "error": None,
-                       "menus": n_menu, "menus_full": n_full, "exclude_unpriced": bool(exclude_unpriced), "excluded": excluded})
+                       "menus": n_menu, "menus_full": n_full, "exclude_unpriced": bool(exclude_unpriced), "excluded": excluded,
+                       "impute": bool(IMPUTE_PRICE)})
     return pool
 
 
@@ -509,14 +573,17 @@ def cost_coverage(menus: list, budget_per_meal: float, top: int = 40) -> dict:
             continue
         d = seen.setdefault(n, {"m": m, "c": 0})
         d["c"] += 1
-    miss, priced = {}, 0
+    miss, priced, cov_p, cov_t = {}, 0, 0.0, 0.0
     for name, d in seen.items():
         m, c = d["m"], d["c"]
         lack = m.get("cost_missing") or []
         priced += not lack
         ings = m.get("ingredients") or {}
+        cov_p += float(m.get("cost_priced_g") or 0) * c
+        cov_t += float(m.get("cost_total_g") or 0) * c
         for ing in lack:
-            x = miss.setdefault(ing, {"재료": ing, "끼니수": 0, "사용량_g": 0.0, "메뉴": []})
+            x = miss.setdefault(ing, {"재료": ing, "끼니수": 0, "사용량_g": 0.0, "메뉴": [],
+                                      "추정": (m.get("cost_estimated") or {}).get(ing) or "0원"})
             x["끼니수"] += c
             x["사용량_g"] += float(ings.get(ing) or 0) * c
             if len(x["메뉴"]) < 5 and name not in x["메뉴"]:
@@ -531,6 +598,8 @@ def cost_coverage(menus: list, budget_per_meal: float, top: int = 40) -> dict:
             "n_missing": len(rows), "missing": rows[:top], "no_recipe": [],
             "price_source": "supplier", "price_date": PRICE_INFO.get("date"),
             "excluded": PRICE_INFO.get("excluded") if PRICE_INFO.get("exclude_unpriced") else None,
+            "coverage_pct": round(cov_p / cov_t * 100, 1) if cov_t else None,
+            "imputed": bool(PRICE_INFO.get("impute")),
             "price_label": f"공급사 최저가 (현대그린푸드·사조푸디스트, {PRICE_INFO.get('date') or '날짜 미상'} 기준)"}
 
 

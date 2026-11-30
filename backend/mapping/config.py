@@ -42,3 +42,14 @@ MEDIAN_WINDOW_DAYS = 28
 OPTIMIZE_PRICE = "today"
 OPTIMIZE_COL = "price_per_g" if OPTIMIZE_PRICE == "today" else "price_per_g_28d"
 STALE_DAYS = 3                    # last_seen 이 기준일보다 이만큼 이상 오래되면 '판매 중 아님'
+# 공급사별 예외 — None 이면 기간 제한 없이 그 공급사의 가장 최근 단가표를 쓴다.
+# [2026-11-30] 현대그린푸드 계정 정지(11/27~)로 크롤링이 멈춰 11/26 단가표를 계속 쓰도록 함. 계정이 복구되면 지워도 됨.
+STALE_DAYS_BY_SUPPLIER = {"hgreenfood": None}
+
+
+def is_fresh(supplier, sday, day) -> bool:
+    """그 공급사의 최신 단가표(sday)를 기준일(day) 가격 계산에 써도 되나"""
+    if sday is None or sday > day:
+        return False
+    lim = STALE_DAYS_BY_SUPPLIER.get(supplier, STALE_DAYS)
+    return lim is None or (day - sday).days < lim

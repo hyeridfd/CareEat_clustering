@@ -55,6 +55,9 @@ def run_day(day: date, *, source="supabase", store_kind="supabase", full=False, 
     log(f"상품 {len(products):,}개, 공급사별 최신일 {latest}")
     has_today = any(v is not None and v <= day and (day - v).days < C.STALE_DAYS for v in latest.values())
     stale = [s for s, v in latest.items() if v != day]
+    old = [s for s, v in latest.items() if v is not None and (day - v).days >= C.STALE_DAYS and C.is_fresh(s, v, day)]
+    if has_today and old:
+        log(f"⚠ {', '.join(old)}: {C.STALE_DAYS}일 넘은 단가표({', '.join(str(latest[s]) for s in old)})지만 설정(STALE_DAYS_BY_SUPPLIER)에 따라 그대로 씀")
     if has_today and stale:
         log(f"⚠ {', '.join(stale)} 단가표가 {day} 것이 아닙니다 → 그 공급사는 최신 단가표({', '.join(str(latest[s]) for s in stale)})로 가격 계산")
     if not has_today:
