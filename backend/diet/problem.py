@@ -37,10 +37,13 @@ NUTRIENTS = ["energy", "protein", "fat", "sugar", "sat_fat",
 # ══════════════════════════════════════════════════════════════
 # [2026-10-28] 목적함수 4개 (모두 0~1, 작을수록 좋음)
 #   f1 영양   목표 영양소 충족 여부 — 끼니·일일 기준 위반 정도
-#   f2 비용   [2026-11-28] 예산 사용률 + 예산 초과 + 재고 미활용 (유통기한 가중)
-#            사용률 r = 28일 재료비 ÷ (끼니당 식단가 × 84끼)
-#            = 0.5 × min(r, 1) + 2 × max(0, r − 1) + 재고
-#            예산 안에서도 더 싼 식단이 낫고(0~0.5), 예산을 넘으면 가파르게 나빠진다 (예전: 초과분만 → 예산 안이면 늘 0)
+#   f2 비용   [2026-11-30] 식단가(목표 재료비)에서 벗어난 정도 + 재고 미활용 (유통기한 가중)
+#            사용률 r = 28일 재료비 ÷ (끼니당 식단가 × 84끼)   — 시설이 정한 식단가에 가까울수록 좋다
+#            = 1.0 × max(0, (1 − 허용폭) − r)  +  2.0 × max(0, r − 1)  + 재고        (허용폭 0.05)
+#            · 식단가의 95~100% 를 쓰면 0 (가장 좋음)
+#            · 모자라면 모자란 만큼 (10,000원 식단가에 3,000원 식단 → 0.65) — 프리미엄 시설에 너무 싼 식단이 나오지 않게
+#            · 넘치면 2배 가파르게 (예산 10% 초과 → 0.2)
+#            (11-28 판: 0.5 × min(r,1) + 2 × 초과 — 쌀수록 좋음 / 그 전: 초과분만 — 예산 안이면 늘 0)
 #   f3 다양성 28일간 메뉴 반복·편중
 #            = 0.4 × 편중(1 − 다양성: 국·주찬·부찬의 정규화 엔트로피, 후보 수로 낼 수 있는 최대 종류 수 기준) + 0.5 × 14일 안 반복(가까울수록 무겁게) + 0.1 × 한 그릇 음식 주간 상한 초과
 #   f4 조화   한 끼 내부 음식 조합·수용 적합성
@@ -54,7 +57,12 @@ F4_W        = {"harmony": 0.5, "preference": 0.2, "rules": 0.3}
 F4_W_NO_HAR = {"harmony": 0.0, "preference": 0.4, "rules": 0.6}
 F4_RULES_W  = {"side_dup": 1.0, "one_dish_meal": 1.0, "texture": 1.0}
 _MEAL_T     = np.tile(np.arange(3), N_DAYS)
-F2_W        = {"use": 0.5, "over": 2.0}    # f2 = use × min(r, 1) + over × max(0, r − 1)
+F2_W        = {"under": 1.0, "over": 2.0, "band": 0.05}   # f2 = under × max(0, 1 − band − r) + over × max(0, r − 1)
+
+
+def f2_budget(r: float) -> float:
+    """예산 사용률 r(재료비 ÷ 식단가 예산) → f2 의 예산 부분. 식단가의 (1−band)~100% 이면 0."""
+    return F2_W["under"] * max(0.0, (1.0 - F2_W["band"]) - r) + F2_W["over"] * max(0.0, r - 1.0)
 
 
 class MealPlanProblem(Problem):
@@ -133,7 +141,8 @@ class MealPlanProblem(Problem):
         menus = self.effective_menus(chrom)
         parts = self._pattern_parts(chrom, menus)
         r = sum(m.get("cost", 0) or 0 for m in menus) / self.budget if self.budget else 0.0
-        out = {"f2": {"예산 사용률": round(r, 4), "예산 초과": round(max(0.0, r - 1), 4)},
+        out = {"f2": {"예산 사용률": round(r, 4), "예산 부족": round(max(0.0, (1 - F2_W["band"]) - r), 4),
+                      "예산 초과": round(max(0.0, r - 1), 4), "목표 구간": [round(1 - F2_W["band"], 2), 1.0]},
                "f3": {"편중(1-Simpson)": round(1 - self._menu_diversity(menus) / 100, 4),
                       "14일 반복": round(parts["carry_over"], 4), "한그릇 주간 초과": round(parts["one_dish_week"], 4)},
                "f4": {"시설 선호(섭취율)": round(sum(m.get("preference_score", 0.7) for m in menus) / len(menus), 4),
@@ -147,7 +156,7 @@ class MealPlanProblem(Problem):
 
     def _cost_inventory(self, chrom, menus):
         r = sum(m["cost"] for m in menus) / self.budget if self.budget else 0.0
-        f = F2_W["use"] * min(r, 1.0) + F2_W["over"] * max(0.0, r - 1.0)
+        f = f2_budget(r)
         if self.inventory is None or not self.inv_weight:
             return f
         U = self.inventory.daily_usage_chrom(chrom, DAILY_SLOTS, N_SLOTS)

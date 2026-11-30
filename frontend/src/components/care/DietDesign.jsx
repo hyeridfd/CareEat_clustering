@@ -499,7 +499,7 @@ export default function DietDesign({ facilityPlan = false }) {
             ))}
           </div>
           <label className="flex items-center gap-1.5 text-xs font-semibold text-navy-700"
-            title="어르신 1인 한 끼 식재료비 예산입니다. 28일 식단의 재료비 합이 (식단가 × 84끼)를 넘으면 f2 비용 점수가 올라가 최적화가 더 싼 메뉴를 찾습니다. 비우면 기본값(10,000원)을 씁니다. 지금은 가격 정보가 없는 식재료가 0원으로 계산되므로, 점수 자세히의 '가격 없는 식재료'를 함께 확인하세요.">
+            title="어르신 1인 한 끼 목표 식재료비입니다 (인건비·운영비 제외). 최적화는 28일 재료비가 이 금액의 95~100%에 가까운 식단을 찾습니다. 너무 싸도(목표보다 모자라면) 점수가 나빠지고, 넘치면 2배 더 나빠집니다. 비우면 기본값(10,000원)을 씁니다.">
             끼니당 식단가
             <input type="number" min="300" max="50000" step="100" value={budget} onChange={(e) => setBudget(e.target.value)}
               placeholder="10000" className="w-20 rounded-lg border border-navy-100 px-2 py-1 text-xs font-normal tabular-nums" />원
@@ -609,7 +609,7 @@ const SEL_COLS = [
   ['f1b', '기본 기준 f1 ↓', (s) => s.f1_기본기준],
   ['f1', '영양 위반 f1 ↓', (s) => s.목적함수?.['f1_영양']],
   ['f2', '비용 f2 ↓', (s) => s.목적함수?.['f2_비용']],
-  ['co', '끼니 재료비 원 ↓', (s) => s.끼니당_비용],
+  ['co', '끼니 재료비 원', (s) => s.끼니당_비용],
   ['f3', '반복·편중 f3 ↓', (s) => s.목적함수?.['f3_다양성']],
   ['f4', '조화 문제 f4 ↓', (s) => s.목적함수?.['f4_조화']],
   ['na', '나트륨 mg/일 ↓', (s) => s.하루평균_영양?.나트륨?.하루평균],
@@ -621,6 +621,7 @@ const SEL_COLS = [
   ['tx', '다진찬 부적합 ↓', (s) => s.다진찬_부적합_끼니],
 ]
 const HIGHER_BETTER = new Set(['pr', 'hm'])
+const NO_BEST = new Set(['co'])        // 끼니 재료비는 식단가에 가까울수록 좋아 '가장 좋은 값' 강조를 하지 않음 (f2 가 판단)
 
 function SelectionPanel({ run, onEdited, setErr, bare = false }) {
   const [busy, setBusy] = useState('')
@@ -639,6 +640,7 @@ function SelectionPanel({ run, onEdited, setErr, bare = false }) {
   const chosen = sel.mode === 'llm' ? sel.choice : 'A'
   const best = Object.fromEntries(SEL_COLS.map(([k, , g]) => {
     const vals = cands.map((c) => g(c.summary)).filter((v) => v != null)
+    if (NO_BEST.has(k)) return [k, null]
     return [k, HIGHER_BETTER.has(k) ? Math.max(...vals) : Math.min(...vals)]
   }))
   const useCand = async (id) => {
@@ -1001,7 +1003,7 @@ function MenuTab({ run, onApprove, onEdited, onRerun, setErr }) {
             return (<>
               <Stat label="f1 영양 위반 ↓" value={f1} sub="낮을수록 좋음 · 0.3 이하 목표" tone={f1 <= 0.3 ? 'bg-emerald-50' : 'bg-amber-50'} />
               <Stat label="f2 비용 ↓" value={f2} sub={(m.cost_coverage?.budget_per_meal ? `식단가 ${m.cost_coverage.budget_per_meal.toLocaleString()}원 · 끼니 재료비 ${m.cost_coverage.meal_cost?.toLocaleString()}원(가격 있는 재료만${m.cost_coverage.price_source === 'supplier' ? ' · 공급사 최저가' : ' · 예전 소매 시세'}) · ` : '')
-                + (m.objective_parts?.f2 ? `예산 사용 ${Math.round(m.objective_parts.f2['예산 사용률'] * 100)}% · ` : '')
+                + (m.objective_parts?.f2 ? `예산 사용 ${Math.round(m.objective_parts.f2['예산 사용률'] * 100)}%${m.objective_parts.f2['목표 구간'] ? ` (목표 ${Math.round(m.objective_parts.f2['목표 구간'][0] * 100)}~100%)` : ''} · ` : '')
                 + (m.inventory_unused != null ? `재고 미활용 ${m.inventory_unused}` : '재고 미입력')} />
               {isNew ? (<>
                 <Stat label="f3 반복·편중 ↓" value={sel['f3_다양성']} sub={`낮을수록 다양함 · 반복 ${p3['14일 반복'] ?? '–'} · 편중 ${p3['편중(1-Simpson)'] ?? '–'}`} />
