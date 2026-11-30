@@ -108,13 +108,14 @@ def dedupe_latest(df):
 
 
 def parse_json_list(x):
+    from json_fields import repair_list           # [2026-11-30] 글자 단위로 깨진 설문 값 복구
     if isinstance(x, list):
-        return x
+        return repair_list(x)
     if not isinstance(x, str) or not x.strip():
         return []
     try:
         v = json.loads(x)
-        return v if isinstance(v, list) else []
+        return repair_list(v) if isinstance(v, list) else []
     except json.JSONDecodeError:
         return []
 

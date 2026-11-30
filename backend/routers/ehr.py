@@ -53,9 +53,10 @@ _TEXTURE = {"일반식": 0, "다진식": 1, "갈은식(믹서식)": 2, "갈은�
 
 def _json_list(x):
     """리스트, JSON 문자열, 문자열로 한 번 더 감싸인 JSON 모두 받아 문자열 목록으로 돌려준다."""
+    from json_fields import repair_list           # [2026-11-30] 글자 단위로 깨진 설문 값 복구
     for _ in range(3):
         if isinstance(x, list):
-            return [str(i).strip() for i in x if str(i).strip()]
+            return [str(i).strip() for i in repair_list(x) if str(i).strip()]
         if not isinstance(x, str) or not x.strip():
             return []
         try:

@@ -5,6 +5,7 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from dependencies import get_supabase, get_current_user, get_kst_now
+from json_fields import SURVEY_LIST_FIELDS, decode_row, encode
 
 BUCKET = "nutrition-photos"
 KST = ZoneInfo("Asia/Seoul")
@@ -141,7 +142,7 @@ def _upsert(sb, table: str, data: dict, elderly_id: str):
 def get_basic_survey(user: dict = Depends(get_current_user)):
     sb = get_supabase()
     res = sb.table("basic_survey").select("*").eq("elderly_id", user["elderly_id"]).execute()
-    return res.data[0] if res.data else {}
+    return decode_row(res.data[0], SURVEY_LIST_FIELDS["basic_survey"]) if res.data else {}   # [2026-11-30] 목록 필드는 목록으로 (화면에서 글자 단위로 깨지는 것 방지)
 
 
 class BasicSurveyPayload(BaseModel):
@@ -155,9 +156,9 @@ def save_basic_survey(payload: BasicSurveyPayload, user: dict = Depends(get_curr
     d = payload.data.copy()
 
     # JSON 필드 직렬화
-    for field in ("diseases", "medications"):
-        if field in d and isinstance(d[field], list):
-            d[field] = json.dumps(d[field], ensure_ascii=False)
+    for field in SURVEY_LIST_FIELDS["basic_survey"]:
+        if field in d and isinstance(d[field], (list, str)):
+            d[field] = encode(d[field])          # 깨진 값(글자 단위)은 복구해서 저장
 
     d.update({
         "elderly_id": elderly_id,
@@ -219,7 +220,7 @@ def save_nutrition_survey(payload: NutritionSurveyPayload, user: dict = Depends(
 def get_satisfaction_survey(user: dict = Depends(get_current_user)):
     sb = get_supabase()
     res = sb.table("satisfaction_survey").select("*").eq("elderly_id", user["elderly_id"]).execute()
-    return res.data[0] if res.data else {}
+    return decode_row(res.data[0], SURVEY_LIST_FIELDS["satisfaction_survey"]) if res.data else {}   # [2026-11-30] 목록 필드는 목록으로 (화면에서 글자 단위로 깨지는 것 방지)
 
 
 class SatisfactionSurveyPayload(BaseModel):
@@ -235,10 +236,9 @@ def save_satisfaction_survey(payload: SatisfactionSurveyPayload, user: dict = De
     # completed_days는 nutrition_survey 테이블에 저장하지 않고 따로 처리
     completed_days = d.pop("completed_days", None)
 
-    for field in ("preferred_food_groups", "preferred_cooking_methods", "bluefood_preferences",
-                  "desired_cooking_types", "desired_seafood_types"):
-        if field in d and isinstance(d[field], list):
-            d[field] = json.dumps(d[field], ensure_ascii=False)
+    for field in SURVEY_LIST_FIELDS["satisfaction_survey"]:
+        if field in d and isinstance(d[field], (list, str)):
+            d[field] = encode(d[field])          # 깨진 값(글자 단위)은 복구해서 저장
 
     d.update({
         "elderly_id": elderly_id,
@@ -331,7 +331,7 @@ def delete_photo(
 def get_bluefood_survey(user: dict = Depends(get_current_user)):
     sb = get_supabase()
     res = sb.table("bluefood_survey").select("*").eq("elderly_id", user["elderly_id"]).execute()
-    return res.data[0] if res.data else {}
+    return decode_row(res.data[0], SURVEY_LIST_FIELDS["bluefood_survey"]) if res.data else {}   # [2026-11-30] 목록 필드는 목록으로 (화면에서 글자 단위로 깨지는 것 방지)
 
 
 class BluefoodSurveyPayload(BaseModel):
@@ -343,9 +343,9 @@ def save_bluefood_survey(payload: BluefoodSurveyPayload, user: dict = Depends(ge
     elderly_id = user["elderly_id"]
 
     d = payload.data.copy()
-    for field in ("selected_ingredients", "selected_menus"):
-        if field in d and not isinstance(d[field], str):
-            d[field] = json.dumps(d[field], ensure_ascii=False)
+    for field in SURVEY_LIST_FIELDS["bluefood_survey"]:
+        if field in d and d[field] is not None:
+            d[field] = encode(d[field]) if isinstance(d[field], (list, str)) else json.dumps(d[field], ensure_ascii=False)
 
     d.update({
         "elderly_id": elderly_id,
