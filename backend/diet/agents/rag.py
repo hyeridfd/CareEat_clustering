@@ -25,6 +25,8 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from pathlib import Path
 
 log = logging.getLogger("uvicorn.error")
@@ -41,7 +43,7 @@ AGENT_SOURCES = {
     "cognition":    ["ESPEN_DEMENTIA", "BRAIN_DIET", "ESPEN_GERIATRIC"],
     "oral":         ["IDDSI", "ESPEN_GERIATRIC", "ESPEN_DEMENTIA"],
     "intake":       ["KDRI2025", "ESPEN_GERIATRIC", "LTC_MEAL_GUIDE"],
-    "medication":   ["DRUG_FOOD", "MFDS_EASY"],
+    "medication":   ["DRUG_FOOD", "MFDS_EASY", "DRUG_NUTRITION"],   # DRUG_NUTRITION 은 검토 전(enabled=false)이면 검색되지 않음
 }
 # 영역 기본 질의 (문제가 없어도 영역 근거를 한 번은 찾는다)
 AGENT_QUERY = {
@@ -59,7 +61,11 @@ NUT_KO = {"energy": "열량 에너지", "protein": "단백질", "sugar": "당류
 MAX_LINKED = int(os.getenv("DIET_RAG_LINKED", "4"))       # 연결 근거 최대 문단 수
 MAX_SEARCH = int(os.getenv("DIET_RAG_SEARCH", "3"))       # 검색 근거 최대 문단 수
 PER_QUERY = 2
-SNIPPET_CHARS = int(os.getenv("DIET_RAG_SNIPPET_CHARS", "420"))
+SNIPPET_CHARS = int(os.getenv("DIET_RAG_SNIPPET_CHARS", "700"))     # [2026-11-30] 420→700: 청크 상한(700)과 같게 — 검색 근거도 잘리지 않게
+# [2026-11-30] 의미 검색에서 뺄 문헌 — e약은요는 복용약 이름이 맞을 때 연결 근거로만 쓴다
+#   (일반 질의로 검색하면 707개 제품 중 그 어르신이 먹지 않는 약이 걸린다 · 실제 기록은 약 종류만 있어 제품 매칭 0건)
+SEARCH_EXCLUDE = {s.strip() for s in os.getenv("DIET_RAG_SEARCH_EXCLUDE", "MFDS_EASY").split(",") if s.strip()}
+PINNED_CHARS = int(os.getenv("DIET_RAG_PINNED_CHARS", "800"))    # [2026-11-30] 연결 근거는 길게 — 조항 뒷부분의 숫자·주의사항이 잘리지 않게 (최장 687자)
 MIN_SIM = float(os.getenv("DIET_RAG_MIN_SIM", "0.30"))
 
 _CACHE: dict = {}
@@ -104,7 +110,7 @@ def _local_chunks() -> list[dict]:
         return _LOCAL
     out = []
     for f in sorted(DOCS.glob("*.md")):
-        if f.name.startswith("_"):
+        if f.name.startswith("_") or (source_meta().get(f.stem) or {}).get("enabled") is False:   # 검토 전 후보 문헌 제외
             continue
         sid, sec, page, ordn = f.stem, None, None, 0
         buf: list[str] = []
@@ -164,9 +170,29 @@ def _sb():
     return get_supabase()
 
 
+# [2026-11-30] supabase 클라이언트는 프로세스에 1개(dependencies.get_supabase)를 함께 쓴다.
+# 영역 에이전트가 스레드로 동시에 부르면 Windows 에서 소켓 오류(WinError 10035)가 나서 local 로 떨어지므로,
+# DB 호출만 잠금으로 한 줄로 세우고, 일시적인 소켓·연결 오류는 짧게 쉬었다가 다시 시도한다.
+_SB_LOCK = threading.Lock()
+SB_RETRY = int(os.getenv("DIET_RAG_SB_RETRY", "3"))
+
+
+def _sb_exec(build):
+    """build() → supabase 요청 객체. 잠금 안에서 execute, 일시 오류면 재시도"""
+    for n in range(SB_RETRY):
+        try:
+            with _SB_LOCK:
+                return build().execute()
+        except Exception as e:                       # OSError(WinError 10035)·httpx 연결 오류 등
+            if n == SB_RETRY - 1:
+                raise
+            log.info("[diet-rag] supabase 재시도 %d/%d: %r", n + 1, SB_RETRY - 1, e)
+            time.sleep(0.3 * (n + 1))
+
+
 def _sb_section(source: str, section: str) -> list[dict]:
-    res = (_sb().table("care_chunks").select("id,source_id,section,page,ord,text")
-           .eq("source_id", source).eq("section", section).order("ord").execute())
+    res = _sb_exec(lambda: _sb().table("care_chunks").select("id,source_id,section,page,ord,text")
+                   .eq("source_id", source).eq("section", section).order("ord"))
     return [{**r, "similarity": 1.0} for r in res.data or []]
 
 
@@ -175,8 +201,8 @@ def _sb_search(queries: list[str], sources: list[str], k: int) -> list[dict]:
     vecs = embed(queries)
     hits = {}
     for q, v in zip(queries, vecs):
-        res = _sb().rpc("match_care_chunks", {"query_embedding": v, "match_count": k + 2,
-                                              "min_similarity": MIN_SIM, "only_sources": sources}).execute()
+        res = _sb_exec(lambda: _sb().rpc("match_care_chunks", {"query_embedding": v, "match_count": k + 2,
+                                                             "min_similarity": MIN_SIM, "only_sources": sources}))
         for r in (res.data or [])[:k]:
             if r["id"] not in hits or r["similarity"] > hits[r["id"]]["similarity"]:
                 hits[r["id"]] = {**r, "query": q}
@@ -231,8 +257,20 @@ def linked_sections(assessment, ctx: dict | None = None) -> list[tuple[str, str]
     return uniq
 
 
+def _category_queries(assessment) -> list[str]:
+    """[2026-11-30] 약물 영역: 조사표 약 종류(치매약·항우울제 …)로 질의. 실제 기록이 대부분 종류만 있어서
+    규칙이 걸리지 않는 종류를 먼저 (식별정보 아님 — 이름·ID·수치 없음)"""
+    if assessment.agent != "medication":
+        return []
+    from .medication import kb
+    cats = [str(c) for c in (assessment.outputs.get("categories") or []) if str(c).strip()]
+    ruled = {c for c in cats for r in kb()["rules"] if any(k in c for k in r["match_categories"])}
+    cats = sorted(set(cats), key=lambda c: (c in ruled, cats.index(c)))
+    return [f"{c} 복용 노인 식욕 체중 영양 부작용" for c in cats[:2]]
+
+
 def build_queries(assessment) -> list[str]:
-    qs = [AGENT_QUERY.get(assessment.agent, "")]
+    qs = [AGENT_QUERY.get(assessment.agent, "")] + _category_queries(assessment)
     for i in assessment.issues[:4]:
         nut = " ".join(NUT_KO.get(n, n) for n in (i.nutrients or []))
         qs.append(f"{_strip_numbers(i.title)} {nut}".strip())
@@ -278,8 +316,9 @@ def retrieve(links: list, queries: list, srcs: list, ctx: dict | None = None, pr
                 rows += [{**r, "kind": "linked"} for r in got[:1]]          # 조항당 첫 문단
                 if len(rows) >= ml:
                     break
-            got = (_sb_search(queries, srcs, PER_QUERY) if attempt == "supabase"
-                   else [r for q in queries for r in _local_search(q, srcs, PER_QUERY)])
+            ssrcs = [s for s in srcs if s not in SEARCH_EXCLUDE]
+            got = ([] if not ssrcs else _sb_search(queries, ssrcs, PER_QUERY) if attempt == "supabase"
+                   else [r for q in queries for r in _local_search(q, ssrcs, PER_QUERY)])
             # KDRI 연령·성별 표는 이 어르신에게 맞는 표만 (다른 연령·성별 표가 검색되면 판단을 흐림)
             mine = _kdri_section(ctx) if ctx else None
             got = [r for r in got if not (r["source_id"] == "KDRI2025" and re.match(r"KDRI (65~74세|75세 이상) (남자|여자)$", r.get("section") or "")
@@ -307,7 +346,8 @@ def pack(rows: list, prefix: str = "E") -> tuple[list, list]:
     for n, r in enumerate(rows, 1):
         tag = f"{prefix}{n}"
         loc = " · ".join(x for x in [r.get("section") or "", f"p.{r['page']}" if r.get("page") else ""] if x)
-        text = re.sub(r"\s+", " ", r["text"]).strip()[:SNIPPET_CHARS]
+        lim = PINNED_CHARS if r.get("kind") == "linked" else SNIPPET_CHARS
+        text = re.sub(r"\s+", " ", r["text"]).strip()[:lim]
         snippets.append({"id": tag, "출처": f"{_label(r['source_id'])} — {loc}", "내용": text})
         refs.append({"tag": tag, "source_id": r["source_id"], "section": r.get("section"), "page": r.get("page"),
                      "kind": r.get("kind"), "similarity": round(float(r.get("similarity") or 0), 3),

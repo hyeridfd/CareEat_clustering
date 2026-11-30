@@ -114,6 +114,7 @@ class MedicationAgent(DomainAgent):
         a = self._a()
         cats = [str(m) for m in (c.get("medications") or []) if m and "복용하지 않음" not in str(m)]
         recs = [m for m in (c.get("med_records") or []) if m.get("is_active", True) is not False]
+        a.outputs["categories"] = list(cats)          # [2026-11-30] 근거 검색 질의용 (조사표 약 종류 — 식별정보 아님)
         names = " ".join(str(m.get("name") or "") for m in recs).lower()
         fired = set()
         for r in kb()["rules"]:

@@ -27,7 +27,9 @@ TIMEOUT = float(os.getenv("EMBED_TIMEOUT", "30"))
 MAX_QUERIES = int(os.getenv("RAG_QUERIES", "5"))        # 질의 수 (임베딩 1회에 묶어 보낸다)
 PER_QUERY = int(os.getenv("RAG_PER_QUERY", "2"))        # 질의당 문단 수
 MAX_SNIPPETS = int(os.getenv("RAG_SNIPPETS", "6"))      # 프롬프트에 넣을 문단 총수
-SNIPPET_CHARS = int(os.getenv("RAG_SNIPPET_CHARS", "420"))
+SNIPPET_CHARS = int(os.getenv("RAG_SNIPPET_CHARS", "700"))     # [2026-11-30] 420→700: 청크 상한과 같게
+# [2026-11-30] 의미 검색에서 뺄 문헌 (diet/agents/rag.py 와 같은 이유 — e약은요 제품은 복용약과 맞을 때만)
+SEARCH_EXCLUDE = {s.strip() for s in os.getenv("RAG_SEARCH_EXCLUDE", "MFDS_EASY").split(",") if s.strip()}
 PINNED_CHARS = int(os.getenv("RAG_PINNED_CHARS", "800"))   # 규칙에 고정 연결한 조항은 숫자·방법이 잘리지 않게 길게
 MIN_SIM = float(os.getenv("RAG_MIN_SIM", "0.33"))       # 절대 하한
 
@@ -187,11 +189,11 @@ def search(queries: list[str]) -> list[dict]:
     for q, v in zip(queries, vecs):
         # 상대 하한을 적용하려면 1등을 알아야 하므로 넉넉히 받아 온 뒤 자른다
         res = sb.rpc("match_care_chunks",
-                     {"query_embedding": v, "match_count": PER_QUERY + 3, "min_similarity": MIN_SIM}).execute()
+                     {"query_embedding": v, "match_count": PER_QUERY + 8, "min_similarity": MIN_SIM}).execute()
         rows = res.data or []
         if not rows:
             continue
-        rows = [r for r in rows if not _institutional(r)]
+        rows = [r for r in rows if not _institutional(r) and r.get("source_id") not in SEARCH_EXCLUDE]
         if not rows:
             continue
         floor = rows[0]["similarity"] * REL_CUT

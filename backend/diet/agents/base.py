@@ -8,6 +8,8 @@
       Avoid       피해야 할 식재료 (약물·알레르기) — hard=True 면 대체찬·제품 선택에서 절대 제외
   · 우선순위 점수 S(j) = w_sev·심각도 + w_urg·시급성 + w_mod·개선 가능성 (NutriOrion Eq.4)
   · 단, 안전성 문제(Level 1)는 S 와 무관하게 항상 먼저 (issue_level)
+
+  공통 평가 구조 및 우선순위 계산
 """
 from __future__ import annotations
 
