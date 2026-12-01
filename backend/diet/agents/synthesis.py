@@ -20,7 +20,14 @@ import json
 from .base import LEVEL_LABEL, W_MOD, W_SEV, W_URG, rank_priorities
 from .specialists import detect, judge, match_when
 
-STEP_NAMES = ["안전성 확인", "우선순위 (파레토 → S)", "지침 충돌 조정", "약물·질환 강제 제약"]
+STEP_NAMES = ["안전성 확인", "우선순위 (파레토 → S)", "지침 충돌 조정", "약물·질환 강제 제약", "모순 검사"]
+
+# [2026-12-01] 5) 일반 모순 검사 — 충돌 표(conflicts)에 있든 없든, 최종 기준에 동시에 만족할 수 없는 조건이 남았는지 기계적으로 확인
+#   · 같은 영양소의 하한 > 상한 (열량·단백질·지방·탄수화물)  · 목표 열량이 열량 범위 밖
+#   · 자동으로 '해결'하지 않는다: 출처(어느 에이전트·근거의 하한/상한인지)와 함께 기록하고 '추가 확인 정보' 맨 앞에 영양사 검토 요청
+#   · 검토 전 임시 처리(배식 최적화가 풀 수 있게): 상한을 지키고 하한을 상한까지 내린다 (상한 = 질환·안전 쪽 기준이 대부분)
+#     목표 열량은 범위 안으로 맞춘다.  DIET_CONTRADICTION_FIX=0 이면 값은 그대로 두고 표시만
+PAIRS = [("energy", "열량", "kcal"), ("protein", "단백질", "g"), ("fat", "지방", "g"), ("carb", "탄수화물", "g")]
 
 
 def _r(v, n=1):
@@ -274,14 +281,64 @@ def s3_hard(w: dict, ctx: dict, agents: list | None = None, use_specialists: boo
     order1 = [p["code"] for p in syn["priorities"]]
     if order1 != w["order0"]:
         _log(w, 4, "충돌 조정·강제 제약 반영 후 최종 순서: " + " > ".join(order1[:6]))
-    # 추가 확인 정보: ① 충돌·강제 제약이 요구한 확인(항상 표시) ② 데이터 빈칸 ③ AI 전문가들의 요청(주제로 묶어서)
-    system = [f"[강제 제약] {x}" for o in overrides for x in o["confirm"]] + [f"[충돌] {x}" for c in conflicts for x in c["confirm"]]
+    contradictions = s3_contradictions(w)            # 5) 일반 모순 검사 (충돌 표에 없는 조합까지)
+    # 추가 확인 정보: ⓪ 모순(영양사 검토) ① 충돌·강제 제약이 요구한 확인(항상 표시) ② 데이터 빈칸 ③ AI 전문가들의 요청(주제로 묶어서)
+    system = [f"[모순] {x['label']} 하한 {x['lo']} > 상한 {x['hi']}{x['unit']} — 영양사 검토" if x["field"] != "target_energy"
+              else f"[모순] 목표 열량 {x['value']}kcal 이 범위 {x['lo']}~{x['hi']} 밖 — 영양사 검토" for x in contradictions]
+    system += [f"[강제 제약] {x}" for o in overrides for x in o["confirm"]] + [f"[충돌] {x}" for c in conflicts for x in c["confirm"]]
     system = list(dict.fromkeys(system)) + _data_gaps(ctx)
     ai = _agent_missing(agents) + [("충돌 전문가", m) for c in conflicts for m in ((c.get("specialist") or {}).get("missing") or [])]
     confirm = system + _ai_missing(ai, system)[:max(0, MAX_CONFIRM - len(system))]
     syn["synthesis"] = {"order": STEP_NAMES, "steps": w["steps"], "conflicts": conflicts, "overrides": overrides,
+                        "contradictions": contradictions,
                         "to_confirm": confirm, "specialists_on": bool(use_specialists)}
     return syn
+
+
+def _src(c: dict | None) -> str:
+    if not c:
+        return "?"
+    return f"{c.get('agent') or '?'}·{c.get('source') or '?'}"
+
+
+def s3_contradictions(w: dict) -> list:
+    """5) 일반 모순 검사 → [{field, label, lo, hi, lo_source, hi_source, action}]  (syn 을 임시 처리값으로 고친다)"""
+    import os
+    fix = os.getenv("DIET_CONTRADICTION_FIX", "1") != "0"
+    syn = w["syn"]
+    cons = syn.get("constraints") or {}
+    found = []
+    for n, ko, unit in PAIRS:
+        lo, hi = cons.get(f"{n}_min"), cons.get(f"{n}_max")
+        if not lo or not hi or lo.get("value") is None or hi.get("value") is None:
+            continue
+        if float(lo["value"]) > float(hi["value"]) + 1e-6:
+            x = {"field": n, "label": ko, "unit": unit, "lo": _r(lo["value"]), "hi": _r(hi["value"]),
+                 "lo_source": _src(lo), "hi_source": _src(hi), "action": "표시만"}
+            if fix:
+                lo.setdefault("value_before_contradiction", lo["value"])
+                lo["value"] = hi["value"]
+                lo["contradiction"] = True
+                x["action"] = f"임시로 하한을 상한({_r(hi['value'])}{unit})으로 내림"
+            found.append(x)
+            _log(w, 5, f"{ko} 하한 {x['lo']}{unit}({x['lo_source']}) > 상한 {x['hi']}{unit}({x['hi_source']}) — {x['action']}, 영양사 검토 필요")
+    te = syn.get("target_energy")
+    lo, hi = cons.get("energy_min"), cons.get("energy_max")
+    if te is not None and lo and hi and lo.get("value") is not None and hi.get("value") is not None:
+        a, b = float(lo["value"]), float(hi["value"])
+        if not (a - 1e-6 <= float(te) <= b + 1e-6):
+            nt = min(max(float(te), a), b)
+            x = {"field": "target_energy", "label": "목표 열량", "unit": "kcal", "lo": _r(a), "hi": _r(b),
+                 "value": _r(te), "lo_source": _src(lo), "hi_source": _src(hi), "action": "표시만"}
+            if fix:
+                syn["target_energy_before_contradiction"] = te
+                syn["target_energy"] = round(nt, 0)
+                x["action"] = f"범위 안({_r(nt, 0)}kcal)으로 맞춤"
+            found.append(x)
+            _log(w, 5, f"목표 열량 {x['value']}kcal 이 열량 범위 {x['lo']}~{x['hi']}kcal 밖 — {x['action']}")
+    if not found:
+        _log(w, 5, "모순 없음 (모든 하한 ≤ 상한, 목표 열량 범위 안)")
+    return found
 
 
 def finalize(syn: dict, ctx: dict, base: dict | None = None, agents: list | None = None,
