@@ -80,7 +80,10 @@ SPREAD       = 1.0                      # 0: 짠 칸 위주로 줄임 · 1: 모�
 # [2026-10-19] 현장 배식 단계: 국자·집게로 담기 쉬운 값만 사용 (0 = 해당 칸 미배식)
 SERVING_LEVELS = [0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 DISCRETE_SERVING = True                 # True: 칸별 비율을 SERVING_LEVELS 중 하나로
-SLOT_BOUNDS  = {s: (SERVING_LEVELS[0], SERVING_LEVELS[-1]) for s in ("밥", "국", "주찬", "부찬1", "부찬2", "김치")}
+# [2026-12-01] 미배식 금지 — 칸별 최소 배식 단계 (영양사 결정: 밥·주찬 0.5 이상, 국·부찬·김치 0.25 이상)
+#   정확해 비교(scripts/personalization_compare.py)에서 0단계를 허용하면 국·주찬을 통째로 빼는 해가 많이 나와 금지함
+SLOT_MIN     = {"밥": 0.5, "주찬": 0.5, "국": 0.25, "부찬1": 0.25, "부찬2": 0.25, "김치": 0.25}
+SLOT_BOUNDS  = {s: (SLOT_MIN.get(s, SERVING_LEVELS[0]), SERVING_LEVELS[-1]) for s in ("밥", "국", "주찬", "부찬1", "부찬2", "김치")}
 _CAP_KEYS    = ("sodium", "sugar", "sat_fat", "fat")
 
 
@@ -161,14 +164,14 @@ def _balanced_ratios(patient, menu_by_slot: dict, base_ratio: float) -> tuple:
         if res2.success:
             x = np.clip(res2.x, [b[0] for b in bounds], [b[1] for b in bounds])
     if DISCRETE_SERVING:
-        x = _snap_levels(x, obj, cons)
+        x = _snap_levels(x, obj, cons, [SLOT_BOUNDS[s][0] for s in free])
     ok = all(con["fun"](x) >= -1e-4 for con in cons)
     for s, v in zip(free, x):
         ratios[s] = round(float(v), 3)
     return ratios, ("조정완료" if ok else "조정불가(기준 일부 초과)")
 
 
-def _snap_levels(x, obj, cons):
+def _snap_levels(x, obj, cons, mins=None):
     """연속 해 → 배식 단계(SERVING_LEVELS)로 맞춤.
     칸마다 연속 해 주변 3개 단계(아래 단계 · 바로 아래 · 바로 위)를 후보로 두고,
     모든 조합(최대 3^6 = 729개)을 한 번에 평가해 (기준 위반 벌점 + 목적함수)가 가장 작은 조합을 고름"""
@@ -176,9 +179,10 @@ def _snap_levels(x, obj, cons):
     import numpy as np
     L = np.array(SERVING_LEVELS, dtype=float)
     cand = []
-    for v in x:
+    for t, v in enumerate(x):
         lo = int(np.searchsorted(L, v, side="right") - 1)
-        cand.append(sorted({max(lo - 1, 0), max(lo, 0), min(lo + 1, len(L) - 1)}))
+        floor = int(np.searchsorted(L, (mins[t] if mins else 0) - 1e-9))     # 칸별 최소 단계 (미배식 금지)
+        cand.append(sorted({max(lo - 1, floor), max(lo, floor), max(min(lo + 1, len(L) - 1), floor)}))
     combos = np.array(list(itertools.product(*cand)))          # (후보 수, 칸 수)
     XX = L[combos].T                                            # (칸 수, 후보 수)
     viol = np.zeros(XX.shape[1])
@@ -210,6 +214,7 @@ def _batch_discrete(rows: list, max_iter: int = 60, init=None, return_score=Fals
     R, K, Q = len(rows), len(slots), len(_KEYS)
     L = np.array(SERVING_LEVELS, dtype=float)
     NL = len(L)
+    LO = np.array([int(np.searchsorted(L, SLOT_BOUNDS[s][0] - 1e-9)) for s in slots])   # 칸별 최소 단계 번호 (미배식 금지)
     V = np.zeros((R, K, Q)); Fx = np.zeros((R, Q))
     free = np.zeros((R, K), bool); fixed1 = np.zeros((R, K), bool)
     cap = np.full((R, 4), np.inf)                  # sodium, sugar, sat_fat, fat
@@ -287,9 +292,9 @@ def _batch_discrete(rows: list, max_iter: int = 60, init=None, return_score=Fals
             cand_idx = []
             for a, da, b, db in moves:
                 ni = idx.copy()
-                ni[:, a] = np.clip(ni[:, a] + da, 0, NL - 1)
+                ni[:, a] = np.clip(ni[:, a] + da, LO[a], NL - 1)
                 if b is not None:
-                    ni[:, b] = np.clip(ni[:, b] + db, 0, NL - 1)
+                    ni[:, b] = np.clip(ni[:, b] + db, LO[b], NL - 1)
                 cand_idx.append(ni)
             S = np.stack([score(lv(ni))[0] for ni in cand_idx])          # (이동 수, R)
             j = S.argmin(0)
@@ -303,7 +308,7 @@ def _batch_discrete(rows: list, max_iter: int = 60, init=None, return_score=Fals
             cur[rr] = sbest[rr]
         return idx, cur
 
-    near = lambda x: np.abs(L[None, None, :] - x[:, :, None]).argmin(2)
+    near = lambda x: np.maximum(np.abs(L[None, None, :] - x[:, :, None]).argmin(2), LO[None, :])
     starts = [near(np.repeat(p0[:, None], K, 1)), near(np.ones((R, K)))]
     # 나트륨 상한에 맞춰 전체를 줄인 비율 근처
     T0 = totals(lv(starts[0]))
@@ -349,7 +354,7 @@ def _batch_discrete(rows: list, max_iter: int = 60, init=None, return_score=Fals
         for c0 in range(0, R, 500):
             rr = np.arange(c0, min(R, c0 + 500)); n = len(rr)
             fr = free[rr][:, None, :]
-            cand = np.clip(best_idx[rr][:, None, :] + offs[None] * fr, 0, NL - 1)          # (n, C, K)
+            cand = np.clip(best_idx[rr][:, None, :] + offs[None] * fr, LO[None, None, :], NL - 1)   # (n, C, K)
             Xc = np.where(fr, L[cand], np.where(fixed1[rr][:, None, :], 1.0, 0.0))
             sc = score3(Xc, rr)
             j = sc.argmin(1)
