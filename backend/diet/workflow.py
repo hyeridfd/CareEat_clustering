@@ -208,6 +208,9 @@ def build_menu(state: FacilityState) -> dict:
     metrics["repeat_repair"] = {"changes": state["repairs"],
                                 "before": {k: v for k, v in state["before"].items() if k.startswith("반복")}}
     metrics["optimize_sec"] = round((dt.datetime.now() - state["t0"]).total_seconds(), 1)
+    # [2026-12-01] 최종 검증 — 반복 보정·AI 검토까지 끝난 '출력 직전' 식단을 선택 관문과 같은 기준(f1_base ≤ 0.3)으로 다시 판정
+    from .final_check import common_check
+    metrics["final_check"] = common_check(problem, chrom)
     metrics["preset"] = {"name": i.get("preset"), "pop": pop, "gen": gen,
                          "algorithm": "NSGA-II" if algo == "nsga2" else "MOEA/D", "evaluations": pop * (gen + 1)}
     if i.get("facility_plan"):

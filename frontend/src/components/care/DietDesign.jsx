@@ -875,6 +875,7 @@ function MenuTab({ run, onApprove, onEdited, onRerun, setErr }) {
           {fp ? <Stat label="시설 개선안" value={fp.items?.length ?? 0} unit="건 반영" sub={fpGood != null ? `비교 기준보다 나아진 항목 ${fpGood}/${fp.effects.length}` : ''} />
             : <Stat label="한 끼 조화" value={m.harmony?.mean ?? '–'} sub={m.harmony ? `시설 실제 식단 ${m.harmony.model?.ref_real_mean ?? '–'}` : ''} />}
         </div>
+        <FinalCheck common={m.final_check} fc={res.final_check} />
         <div className="mt-3 flex flex-wrap gap-2 text-xs">
           {selInfo?.candidates?.length > 0 && (
             <button onClick={() => openFold('fold-select')} className="rounded-full bg-violet-50 px-3 py-1 text-violet-800 hover:bg-violet-100">
@@ -2372,6 +2373,29 @@ function AgentLlm({ g }) {
 }
 
 const agentName = (g) => (String(g || '').startsWith('specialist:') ? '질환 전문가' : AGENT_LABEL[g] || g)
+
+/* [2026-12-01] 최종 검증 — 당뇨·고혈압: 끼니마다 식단형 식사관리식품 규격 · 질환 없음·치매: 하루 KDRI 2025 · 신장질환 제외
+   공통 식단은 출력 직전 f1(기본 기준) ≤ 0.3 재확인 (diet/final_check.py) */
+function FinalCheck({ common, fc }) {
+  if (!common && !fc) return null
+  const sm = fc?.summary || {}
+  const tone = (r) => (r == null ? 'text-muted' : r >= 90 ? 'text-emerald-700' : r >= 70 ? 'text-amber-700' : 'text-rose-700')
+  const top = (g) => Object.entries(g?.['자주 어긋난 항목'] || {}).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(' · ')
+  const Row = ({ g, title, unit }) => g ? (
+    <p><b className="text-navy-900">{title}</b> {g.어르신}명 · {unit} 통과 <b className={`tabular-nums ${tone(g.통과율)}`}>{g.통과율 ?? '–'}%</b>
+      <span className="text-muted"> ({g.통과}/{g.단위}{unit}){top(g) ? ` — 자주 어긋남: ${top(g)}` : ''}</span></p>
+  ) : null
+  return (
+    <div className="mt-3 rounded-xl bg-slate-50 ring-1 ring-slate-200 px-3 py-2 text-xs space-y-0.5">
+      <p className="font-bold text-navy-900">최종 검증 <span className="font-normal text-muted">(배식량 조정 후 · 반드시 지킬 기준)</span></p>
+      {common && <p><b className="text-navy-900">공통 식단</b> 영양 점수 f1 {common.f1_base ?? '–'} (기본 기준) · {common.pass == null ? '판정 불가' : common.pass ? <span className="text-emerald-700 font-semibold">통과</span> : <span className="text-rose-700 font-semibold">0.3 초과 — 확인 필요</span>}</p>}
+      <Row g={sm.meal} title="당뇨·고혈압 (끼니마다 식단형 식사관리식품 규격)" unit="끼" />
+      <Row g={sm.day} title="질환 없음·치매 (하루 KDRI 2025)" unit="일" />
+      {sm.excluded && <p className="text-muted">신장질환 {sm.excluded.어르신}명 — 평가 제외</p>}
+      {fc?.note && <p className="text-[11px] text-muted">※ {fc.note}</p>}
+    </div>
+  )
+}
 
 /* [3단계] 종합·안전성 검증 — 안전성 → 우선순위(파레토) → 지침 충돌 조정 → 약물·질환 강제 제약 (agents/synthesis.py) */
 function SynthesisBox({ s }) {

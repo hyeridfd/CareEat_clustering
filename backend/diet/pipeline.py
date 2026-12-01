@@ -861,6 +861,10 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
         for k2, v2 in c.items():
             tot[k2] += v2
 
+    # ── [2026-12-01] 최종 검증: 당뇨·고혈압 = 끼니마다 식단형 식사관리식품 규격 · 그 외 = 하루 KDRI 2025 · 신장질환 제외 ──
+    from .final_check import check as final_check
+    final = final_check(dict(by_res), profiles)
+
     # ── 대체찬 지침 · 발주 · 제품 합계 · 입소자별 요약 ──
     subs = []
     for s in sub.get("substitutions") or []:
@@ -909,6 +913,7 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
         m = meta[p.name]
         residents.append({"elderly_id": p.name, **m, "substitutions": sub_by_res[p.name]["건수"],
                           "reasons": dict(sub_by_res[p.name]["사유"]), "serving": per_res.get(p.name, {}),
+                          "final_check": {k: v for k, v in (final["residents"].get(p.name) or {}).items() if k != "fails"},
                           "sub_limits": sub_limits.get(p.name)})
     # ── 주간 발주 (식재료 · 고령친화식품) ──
     from .purchase import weekly_purchase
@@ -924,6 +929,7 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
         "substitutions": subs, "orders": order_rows, "product_totals": total_rows, "porridge": mf["porridge"],
         "residents": residents, "servings": dict(by_res),
         "serving_summary": dict(tot), "substitution_reasons": dict(reason_tot),
+        "final_check": final,
     }
 
 

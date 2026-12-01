@@ -71,7 +71,7 @@ def _split_ratio(ratio_e: float, menu_by_slot: dict, sodium_cap) -> tuple:
 BALANCED_SERVING = True
 W_ENERGY     = 10.0                     # 목표 열량을 맞추는 중요도 (칸 비율 변화 대비)
 # [2026-11-10] 배식률 최적화에 영양소 목표 추가 (벌점 — '조정불가' 판정에는 넣지 않음)
-#   지방 하한 · 식이섬유 하한 · 칼륨 하한(고혈압) · 탄수화물 55~65%E 범위 — 모자라거나 넘친 비율² × W_NUT
+#   지방 하한 · 식이섬유 하한 · 칼륨 하한(고혈압) · 탄수화물 50~65%E 범위 — 모자라거나 넘친 비율² × W_NUT
 #   (열량 범위·단백질·나트륨·당류·포화지방·지방 상한은 지금처럼 '기준' — 못 맞추면 조정불가)
 W_NUT        = 3.0
 SOFT_MIN     = ("fat", "fiber", "potassium", "carb")      # 개인 기준 *_min
