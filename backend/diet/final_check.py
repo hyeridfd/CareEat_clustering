@@ -24,7 +24,7 @@ DISEASES = {"당뇨병": "diabetes", "고혈압": "hypertension"}
 
 # KDRI 2025 하루 기준 — (65~74세, 75세 이상) × (남, 여)
 #   나트륨: 만성질환위험감소섭취량(연구팀 결정 2026-11-30) · 단백질: 권장섭취량 · 식이섬유: 충분섭취량
-#   열량: 에너지필요추정량 ±10%  (65~74세 남 2,000 · 여 1,600 / 75세 이상 남 1,900 · 여 1,500 kcal — 연구팀 확인 2026-12-01)
+#   열량: [12/1] 개인 목표 열량(ESPEN 체중×30÷3) × 3 ±10% · 목표가 없을 때만 에너지필요추정량 ±10%  (65~74세 남 2,000 · 여 1,600 / 75세 이상 남 1,900 · 여 1,500 kcal — 연구팀 확인 2026-12-01)
 #   식이섬유 충분섭취량 남 30 · 여 25 g (연구팀 확인 2026-12-01)
 #   에너지적정비율(연구팀 확인 2026-12-01): 탄수화물 50~65% · 단백질 10~20% · 지방 15~30% · 포화지방 7% 미만 ·
 #                                         트랜스지방산 1% 미만 · 총당류 20% 미만
@@ -75,8 +75,14 @@ def day_spec(p) -> list:
     except Exception:
         t = KDRI_DAILY[(grp, sex)]
     src = f"KDRI 2025 {grp.replace('-', '~').replace('+', '세 이상')}{'세' if grp == '65-74' else ''} {'남' if sex == 'male' else '여'}"
-    spec = [("energy", "min", t["energy"] * 0.9, "abs", src + " 에너지필요추정량 −10%"),
-            ("energy", "max", t["energy"] * 1.1, "abs", src + " 에너지필요추정량 +10%"),
+    # [2026-12-01] 열량은 개인 목표(체중 × 30 kcal ÷ 3, ESPEN) × 3끼 ±10% — 개인 기준과 같은 열량. 목표가 없으면 KDRI 에너지필요추정량
+    te = getattr(p, "target_energy", None)
+    if te:
+        e_day, e_src = te * 3, f"개인 목표 열량 {te:.0f} kcal/끼 × 3 (ESPEN 30 kcal/kg)"
+    else:
+        e_day, e_src = t["energy"], src + " 에너지필요추정량"
+    spec = [("energy", "min", e_day * 0.9, "abs", e_src + " −10%"),
+            ("energy", "max", e_day * 1.1, "abs", e_src + " +10%"),
             ("protein", "min", t["protein"], "abs", src + " 단백질 권장섭취량"),
             ("fiber", "min", t["fiber"], "abs", src + " 식이섬유 충분섭취량"),
             ("sodium", "max", t["sodium"], "abs", src + " 나트륨 만성질환위험감소섭취량")]

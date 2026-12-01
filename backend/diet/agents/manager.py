@@ -122,19 +122,39 @@ def synthesize(assessments: list, age: int) -> dict:
     by_disease = {(s.nutrient, s.bound) for s in agent_specs if s.agent in DISEASE_AGENTS}
     kd = [s for s in kdri_specs(age) if (s.nutrient, s.bound) not in by_disease or s.nutrient == "sodium"]
     specs = kd + agent_specs
-    # 목표 열량: ESPEN 30 kcal/kg(비만은 조정체중) ÷ 3 을 열량 범위(질환 500~800, 그 외 450~700) 안으로.
-    #   체중이 없으면 BMI 점수로 범위 안에서 계산 (예전 방식)
+    # [2026-12-01] 연구팀 결정: 개인 목표 열량 = 체중 × 30 kcal ÷ 3 (ESPEN, 비만은 조정체중) 그대로 쓰고,
+    #   개인 영양 기준(%E 로 정한 지방·포화지방·당류·단백질·탄수화물의 g, 열량 범위)을 이 목표 열량으로 계산한다.
+    #   · 개인 열량 범위 = 목표 ±10% (예전: KDRI 공통 450~700 kcal 로 목표를 잘랐음)
+    #   · 당뇨·고혈압은 식단형 식사관리식품 규격 500~800 kcal 를 반드시 지키므로 목표·범위를 그 안으로
+    #   · 체중이 없으면 예전처럼 BMI 점수로 공통·질환 열량 범위 안에서 계산
     rng = resolve_constraints([s for s in specs if s.nutrient == "energy"], 0)
     lo, hi = (rng.get("energy_min") or {}).get("value"), (rng.get("energy_max") or {}).get("value")
+    dis = resolve_constraints([s for s in agent_specs if s.nutrient == "energy" and s.agent in DISEASE_AGENTS], 0)
+    dlo, dhi = (dis.get("energy_min") or {}).get("value"), (dis.get("energy_max") or {}).get("value")
     e = body.outputs.get("energy_by_weight")
+    by_weight = e is not None
     score = body.outputs.get("energy_score")
-    if e is None:
+    if not by_weight:
         e = round(lo + score * (max(hi, lo) - lo), 0) if (lo and hi and score is not None) else body.outputs["target_energy"]
-    if lo and hi:
-        e = min(max(e, lo), hi)
+        if lo and hi:
+            e = min(max(e, lo), hi)
+    elif dlo and dhi:
+        e = min(max(e, dlo), dhi)
     if e != body.outputs["target_energy"]:
         body.summary = body.summary.replace(f"목표 열량 {body.outputs['target_energy']:.0f}", f"목표 열량 {e:.0f}", 1)
     chosen = resolve_constraints(specs, e)
+    if by_weight:                                    # 개인 열량 범위 = ESPEN 목표 ±10% (질환 규격 안)
+        elo, ehi = e * 0.9, e * 1.1
+        if dlo:
+            elo = max(elo, dlo)
+        if dhi:
+            ehi = min(ehi, dhi)
+        for fld, val, lab in (("energy_min", elo, "−10%"), ("energy_max", ehi, "+10%")):
+            prev = chosen.get(fld) or {}
+            chosen[fld] = {"value": round(val, 0), "agent": "body", "source": "ESPEN_GERIATRIC", "unit": "abs",
+                           "others": (prev.get("others") or []) + ([prev["agent"]] if prev.get("agent") else []),
+                           "candidates": (prev.get("candidates") or []) + [{"agent": "body", "source": "ESPEN_GERIATRIC",
+                                                                             "value": round(val, 0), "note": f"목표 {e:.0f} kcal {lab}"}]}
     avoid = [x for a in assessments if a.active for x in a.avoid]
     # 우선순위: Level 1(안전성) 먼저, 그 안과 Level 2(영양 중재)는 S 순
     #   [2026-11-10] Level 2 는 파레토 묶음(심각도·시급성·개선 가능성) → 같은 묶음 안에서 S 순
