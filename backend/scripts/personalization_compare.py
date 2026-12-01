@@ -78,7 +78,8 @@ H = 1e4                                                # 반드시 지킬 기준
 W_NUT, W_ENERGY, W_DEM = SV.W_NUT, SV.W_ENERGY, SA.DEMENTIA_W
 W_SUB, W_LEFT = 1.0, 2.0                               # F3: 대체 1칸 · 남는 인분 1개
 TOL = 1e-3                                             # 기준 판정 허용 (0.1%)
-MIN_LEVEL = 0.0                                        # 공통 메뉴 최소 배식 단계 (--min-level, 0 이면 '미배식' 허용 — 현재 시스템과 같음)
+# 칸별 최소 배식 단계 = serving_agent.SLOT_BOUNDS (미배식 금지: 밥·주찬 0.5, 국·부찬·김치 0.25) — 현재 시스템(M2H)과 같은 값
+#   --allow-zero 로 0단계(미배식)를 허용해 비교할 수 있다 (M2H 포함 모든 모델)
 
 
 def v(x):
@@ -337,7 +338,7 @@ def resident_options(ctx, p, r, k_max, opener_slots, allow_slots, last_used, eps
         m = items.get(s)
         if not m or v(m.get("weight")) <= 0:
             continue
-        lv = [1.0] if m.get("is_product") else [l for l in LEVELS if l >= MIN_LEVEL]
+        lv = [1.0] if m.get("is_product") else [l for l in LEVELS if l >= SV.SLOT_BOUNDS[s][0] - 1e-9]
         nut = np.array([[v(m.get(k)) * l for k in KEYS] for l in lv])
         w = (v(m.get("sodium")) / na_mean) if na_mean > 0 and not m.get("is_product") else 1.0
         dev = np.array([0.0 if m.get("is_product") else SV.SPREAD * w * ((l - p0) / p0) ** 2 for l in lv])
@@ -553,15 +554,15 @@ def main():
     ap.add_argument("--order", default="F1,F2,F3", help="사전식 목적 순서")
     ap.add_argument("--eps", type=float, default=0.005, help="F1 허용 오차(상대)")
     ap.add_argument("--eps2", type=float, default=0.01, help="두 번째 목적 허용 오차(상대)")
-    ap.add_argument("--min-level", type=float, default=0.0, help="MILP 모델의 공통 메뉴 최소 배식 단계 (예: 0.5 → 미배식 금지)")
+    ap.add_argument("--allow-zero", action="store_true", help="미배식(0단계) 허용 — 예전 설정과 비교용")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--evals", type=int, default=22650, help="공통 식단 MOEA/D 평가 횟수")
     ap.add_argument("--budget", type=int, default=None, help="끼니당 식단가 (기본: 시스템 기본값)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     order = [s.strip() for s in a.order.split(",")]
-    global MIN_LEVEL
-    MIN_LEVEL = a.min_level
+    if a.allow_zero:
+        SV.SLOT_BOUNDS = {s: (0.0, b[1]) for s, b in SV.SLOT_BOUNDS.items()}
 
     print("공통 식단·어르신 준비 중 (MOEA/D) …")
     ps, src = load_inputs(a.days, a.seed, a.evals, a.budget)
@@ -608,7 +609,7 @@ def main():
             "어르신": "검증 시나리오 합성 어르신 (식별정보 없음)", "일수": a.days, "목적 순서": order,
             "허용 오차": f"F1 {a.eps} · 다음 {a.eps2}", "배식 단계": LEVELS, "제품 가격": "포장 가격 × 1.1 (부가세), 1포장 5인분",
             "남는 인분": f"F3 에서 1인분당 {W_LEFT} (대체 1칸 {W_SUB}) — 그 끼니에 최대한 소진", "가격 출처": src,
-            "공통 메뉴 최소 배식 단계(M1·M2·M3)": a.min_level,
+            "칸별 최소 배식 단계": {s: b[0] for s, b in SV.SLOT_BOUNDS.items()},
             "풀이": "배식 단계·대체 패턴 완전 열거 + 제품 종류 집합 열거 + 포장 MILP(scipy.optimize.milp = HiGHS) — 정확해"}.items()]).to_excel(xw, sheet_name="조건", index=False)
     print(f"\n저장: {out}")
 

@@ -124,9 +124,10 @@ def _balanced_ratios(patient, menu_by_slot: dict, base_ratio: float) -> tuple:
             v, f = vec(key), fixed_sum(key)
             cons.append({"type": "ineq", "fun": lambda x, v=v, f=f, cap=cap: (cap - f - v @ x) / cap})
     P, fP = vec("protein"), fixed_sum("protein")
+    # [2026-12-01] 단백질 상한·하한을 각각 검사 (예전: 상한이 있으면 하한을 보지 않아 하한 미달도 통과)
     if c.protein_max:
         cons.append({"type": "ineq", "fun": lambda x: (c.protein_max - fP - P @ x) / c.protein_max})
-    elif c.protein_min:
+    if c.protein_min:
         cons.append({"type": "ineq", "fun": lambda x: (fP + P @ x - c.protein_min) / c.protein_min})
     cons.append({"type": "ineq", "fun": lambda x: (e_max - fE - E @ x) / e_max})
     cons.append({"type": "ineq", "fun": lambda x: (fE + E @ x - e_min) / e_min})
@@ -234,9 +235,9 @@ def _batch_discrete(rows: list, max_iter: int = 60, init=None, return_score=Fals
             v = getattr(c, f"{q}_max", None)
             if v:
                 cap[r, j] = v
-        if c.protein_max:
+        if c.protein_max:                         # [2026-12-01] 상한·하한 각각 (예전 elif → 하한 무시)
             pmax[r] = c.protein_max
-        elif c.protein_min:
+        if c.protein_min:
             pmin[r] = c.protein_min
         emin[r], emax[r] = c.energy_min or 500, c.energy_max or 800
         etg[r] = _target_energy(p)
@@ -560,7 +561,7 @@ def serving_agent(state: MealPlanState) -> dict:
                 elif lo and val < lo * 0.999:
                     miss.append({"항목": label, "값": val, "기준": lo, "방향": "부족", "단위": unit})
             _chk("열량", e_val, c.energy_min, c.energy_max, "kcal")
-            _chk("단백질", p_val, None if c.protein_max else c.protein_min, c.protein_max, "g")
+            _chk("단백질", p_val, c.protein_min, c.protein_max, "g")
             _chk("나트륨", s_val, None, c.sodium_max, "mg")
             _chk("당류", sug_val, None, getattr(c, "sugar_max", None), "g")
             _chk("포화지방", sat_val, None, getattr(c, "sat_fat_max", None), "g")

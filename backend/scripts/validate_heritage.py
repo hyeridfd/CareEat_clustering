@@ -156,10 +156,8 @@ def judge(row: dict, t: dict) -> dict:
     e = row["energy"] or 1e-9
     pct = lambda n: row[n] * KCAL[n] / e
     r = {"energy": abs(row["energy"] - t["energy"]) <= 0.10 * t["energy"]}
-    if "protein_max" in t:
-        r["protein"] = row["protein"] <= t["protein_max"]
-    elif "protein_min" in t:
-        r["protein"] = row["protein"] >= t["protein_min"]
+    if "protein_max" in t or "protein_min" in t:      # [2026-12-01] 상한·하한 각각 (예전 elif → 상한 있으면 하한 무시)
+        r["protein"] = (row["protein"] <= t.get("protein_max", float("inf"))) and (row["protein"] >= t.get("protein_min", 0))
     if "sodium_max" in t:
         r["sodium"] = row["sodium"] <= t["sodium_max"]
     if "fiber_min" in t:

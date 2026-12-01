@@ -120,14 +120,16 @@ def optimize(state: FacilityState, config: RunnableConfig) -> dict:
             f" (남은 후보: {left})" if ex else f"공급사 가격 {PRICE_INFO.get('date')} 기준")
     else:
         say("공급사 가격을 읽지 못해 예전 소매 시세로 비용을 계산합니다")
-    inv = inventory_from_rows(inventory.get("items"), inventory.get("start_date"))
-    inv_model = InventoryModel(pool, inv, len(state["profiles"])) if inv else None
     plan, plan_log = i.get("facility_plan"), None
     if plan:                                    # [2026-11-24] 시설 개선안 반영 (diet/facility_plan.py)
         from . import facility_plan as FPL
         pool, plan_log = FPL.apply_pool(pool, plan)
         say(f"시설 개선안 {len(plan.get('items') or [])}건 반영 — 선호 메뉴 {plan_log['preferred']} · 제한 메뉴 {plan_log['limited']}"
             f" · 제외 메뉴 {len(plan_log['removed'])}")
+    # [2026-12-01] 재고 계산표는 후보 목록을 확정한 '뒤'에 만든다 — 개선안이 메뉴를 지우면 메뉴 번호가 밀려
+    #   (예: ①닭고기 ②두부 → 닭고기 제외 후 ①두부) 재고 계산표의 ①(닭고기)와 어긋나던 문제
+    inv = inventory_from_rows(inventory.get("items"), inventory.get("start_date"))
+    inv_model = InventoryModel(pool, inv, len(state["profiles"])) if inv else None
     budget_meal = i.get("budget_per_meal") or BUDGET_PER_MEAL      # [2026-11-26] 시설 입력 끼니당 식단가
     say(f"끼니당 식단가 {budget_meal:,}원 기준")
     problem = MealPlanProblem(pool, BaseStandard(), budget_meal, inventory=inv_model, harmony=harmony_table(pool))

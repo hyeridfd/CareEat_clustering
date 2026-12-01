@@ -338,7 +338,7 @@ def _violation(items: list, p, base, ratio: float = 1.0, prefs: dict = None, saf
     # ── [2026-10-19] 부족 ──
     lows = {
         "energy":    max(c.energy_min or 0, min(getattr(p, "target_energy", 0) or 0, c.energy_max or 9999)),
-        "protein":   max(c.protein_min or 0, getattr(base, "protein_min", 0) or 0) if not c.protein_max else 0,
+        "protein":   max(c.protein_min or 0, getattr(base, "protein_min", 0) or 0) if not c.protein_max else (c.protein_min or 0),  # [2026-12-01] 상한 있어도 하한 검사
         "fiber":     max(c.fiber_min or 0, getattr(base, "fiber_min", 0) or 0),
         "potassium": c.potassium_min or 0,
     }
@@ -430,7 +430,7 @@ def _limits(p, base) -> dict:
             out.setdefault(key, {})["max"] = round(lim, 1)
     lows = {
         "energy":    max(c.energy_min or 0, min(getattr(p, "target_energy", 0) or 0, c.energy_max or 9999)),
-        "protein":   max(c.protein_min or 0, getattr(base, "protein_min", 0) or 0) if not c.protein_max else 0,
+        "protein":   max(c.protein_min or 0, getattr(base, "protein_min", 0) or 0) if not c.protein_max else (c.protein_min or 0),  # [2026-12-01] 상한 있어도 하한 검사
         "fiber":     max(c.fiber_min or 0, getattr(base, "fiber_min", 0) or 0),
         "potassium": c.potassium_min or 0,
     }
