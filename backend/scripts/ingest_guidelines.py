@@ -158,6 +158,8 @@ def main():
     meta = json.loads((KNOW / "sources.json").read_text(encoding="utf-8"))["sources"]
     if args.only:
         meta = [m for m in meta if m["id"] in set(args.only)]
+    else:
+        meta = [m for m in meta if m.get("enabled") is not False]   # [2026-12-01] 검토 전·사용 중지 문헌은 전체 적재에서 제외
     if not meta:
         raise SystemExit("적재할 문헌이 없습니다. care/knowledge/sources.json 을 확인하세요.")
 

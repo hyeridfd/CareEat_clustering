@@ -43,7 +43,7 @@ AGENT_SOURCES = {
     "cognition":    ["ESPEN_DEMENTIA", "BRAIN_DIET", "ESPEN_GERIATRIC"],
     "oral":         ["IDDSI", "ESPEN_GERIATRIC", "ESPEN_DEMENTIA"],
     "intake":       ["KDRI2025", "ESPEN_GERIATRIC", "LTC_MEAL_GUIDE"],
-    "medication":   ["DRUG_FOOD", "MFDS_EASY", "DRUG_NUTRITION"],   # DRUG_NUTRITION 은 검토 전(enabled=false)이면 검색되지 않음
+    "medication":   ["DRUG_FOOD", "MFDS_EASY", "DRUG_NUTRITION", "HEALTHKR_FI"],   # enabled=false 문헌은 검색되지 않음 (local·supabase 모두)
 }
 # 영역 기본 질의 (문제가 없어도 영역 근거를 한 번은 찾는다)
 AGENT_QUERY = {
@@ -198,6 +198,9 @@ def _sb_section(source: str, section: str) -> list[dict]:
 
 def _sb_search(queries: list[str], sources: list[str], k: int) -> list[dict]:
     from care.retrieval import embed
+    sources = [sid for sid in sources if (source_meta().get(sid) or {}).get("enabled") is not False]   # [2026-12-01] supabase 에도 enabled 적용
+    if not sources:
+        return []
     vecs = embed(queries)
     hits = {}
     for q, v in zip(queries, vecs):

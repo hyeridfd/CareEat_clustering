@@ -169,6 +169,17 @@ def build_queries(features: dict, candidates: list, ctx_rules: dict) -> list[str
 EXCLUDE_SECTION = re.compile(r"인력|표준 절차|돌봄 체계|종사자|보호자 교육|다직종|상담의 방식")
 
 
+def _disabled_sources() -> set:
+    """sources.json 에서 enabled=false 인 문헌 id (적재돼 있어도 검색에서 뺀다)"""
+    import json
+    from pathlib import Path
+    try:
+        p = Path(__file__).resolve().parent / "knowledge" / "sources.json"
+        return {s["id"] for s in json.load(open(p, encoding="utf-8"))["sources"] if s.get("enabled") is False}
+    except Exception:
+        return set()
+
+
 def _institutional(row: dict) -> bool:
     return bool(EXCLUDE_SECTION.search(row.get("section") or ""))
 
@@ -193,7 +204,8 @@ def search(queries: list[str]) -> list[dict]:
         rows = res.data or []
         if not rows:
             continue
-        rows = [r for r in rows if not _institutional(r) and r.get("source_id") not in SEARCH_EXCLUDE]
+        rows = [r for r in rows if not _institutional(r) and r.get("source_id") not in SEARCH_EXCLUDE
+                and r.get("source_id") not in _disabled_sources()]   # [2026-12-01] enabled=false 문헌 제외
         if not rows:
             continue
         floor = rows[0]["similarity"] * REL_CUT
