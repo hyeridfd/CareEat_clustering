@@ -305,7 +305,7 @@ def evidence_for(assessment, ctx: dict | None = None, sources: list[str] | None 
     srcs = sources or AGENT_SOURCES.get(assessment.agent, [])
     cats = None
     if assessment.agent == "medication":            # [2026-12-01] 약학정보원 검색 결과를 조사표 약 종류로 제한
-        cats = [str(c).strip() for c in (assessment.outputs.get("categories") or []) if str(c).strip() in HEALTHKR_CATEGORIES]
+        cats = [str(c).strip() for c in (assessment.outputs.get("categories") or []) if str(c).strip()]
     return retrieve(linked_sections(assessment, ctx), build_queries(assessment), srcs, ctx, categories=cats)
 
 
@@ -341,9 +341,10 @@ def retrieve(links: list, queries: list, srcs: list, ctx: dict | None = None, pr
             mine = _kdri_section(ctx) if ctx else None
             got = [r for r in got if not (r["source_id"] == "KDRI2025" and re.match(r"KDRI (65~74세|75세 이상) (남자|여자)$", r.get("section") or "")
                                           and mine and r["section"] != mine)]
-            # [2026-12-01] 약학정보원 조항은 이 어르신 조사표의 약 종류 것만 (당뇨병약만 드시는 분에게 와파린 근거가 섞이지 않게)
+            # [2026-12-01] 약물 근거는 이 어르신 조사표의 약 종류에 해당하는 조항만 (당뇨병약만 드시는 분에게 와파린·자몽 근거가 섞이지 않게)
+            #   HEALTHKR_FI: '<종류> · …' / '약효군 요약 · <종류>' 조항,  DRUG_FOOD: match_categories 가 겹치는 규칙 조항 + 일반 원칙 조항
             if categories is not None:
-                got = [r for r in got if r["source_id"] != "HEALTHKR_FI" or _healthkr_allowed(r.get("section") or "", categories)]
+                got = [r for r in got if _category_allowed(r["source_id"], r.get("section") or "", categories)]
                 got = _top_per_query(got, PER_QUERY)                      # 질의당 개수는 원래대로
             have = {(r["source_id"], r["section"]) for r in rows}
             extra = []
@@ -371,6 +372,25 @@ def _top_per_query(rows: list, k: int) -> list:
         if len(by.setdefault(q, [])) < k:
             by[q].append(r)
     return [r for v in by.values() for r in v]
+
+
+def _drug_food_allowed(section: str, categories: list) -> bool:
+    """DRUG_FOOD 조항: 규칙 조항이면 그 규칙의 match_categories 가 조사표 약 종류와 겹칠 때만 (medication.py 와 같은 부분 일치).
+    match_categories 가 빈 규칙(와파린·MAO-B 등 약 이름으로만 걸리는 규칙)은 문제(issue)로 고정 연결될 때만 붙는다.
+    규칙이 아닌 조항(원칙·알레르기 원칙)은 그대로 둔다."""
+    from .medication import kb
+    rule = next((r for r in kb()["rules"] if section == f"약물-식품 {r['title']}"), None)
+    if rule is None:
+        return True
+    return any(k in c for k in rule["match_categories"] for c in categories)
+
+
+def _category_allowed(source_id: str, section: str, categories: list) -> bool:
+    if source_id == "HEALTHKR_FI":
+        return _healthkr_allowed(section, categories)
+    if source_id == "DRUG_FOOD":
+        return _drug_food_allowed(section, categories)
+    return True
 
 
 def _healthkr_allowed(section: str, categories: list) -> bool:
