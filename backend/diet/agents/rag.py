@@ -45,6 +45,9 @@ AGENT_SOURCES = {
     "intake":       ["KDRI2025", "ESPEN_GERIATRIC", "LTC_MEAL_GUIDE"],
     "medication":   ["DRUG_FOOD", "MFDS_EASY", "DRUG_NUTRITION", "HEALTHKR_FI"],   # enabled=false 문헌은 검색되지 않음 (local·supabase 모두)
 }
+# [2026-12-01] HEALTHKR_FI.md 의 '약효군 요약 · <종류>' 조항이 있는 조사표 약 종류
+HEALTHKR_CATEGORIES = {"치매약", "고혈압약", "항우울제", "고지혈증약", "당뇨병약", "위장약", "항혈전제", "진통소염제",
+                       "파킨슨약", "심장약", "철분제", "골다공증약", "갑상선약", "천식약", "간약", "신장약"}
 # 영역 기본 질의 (문제가 없어도 영역 근거를 한 번은 찾는다)
 AGENT_QUERY = {
     "body":         "노인 에너지 단백질 필요량 저영양 선별",
@@ -250,6 +253,12 @@ def linked_sections(assessment, ctx: dict | None = None) -> list[tuple[str, str]
         for key, r in R["constraints"].items():
             if key.split(".")[0] == assessment.agent and r["nutrient"] == c.nutrient and r["bound"] == c.bound and r.get("section"):
                 out.append((r["source"], r["section"]))
+    # [2026-12-01] 약물 영역: 조사표 약 종류마다 약학정보원 '약효군 요약' 조항을 고정 연결 (규칙 조항 뒤에 — MAX_LINKED 로 잘림)
+    #   약 이름 없이 종류만 기록된 어르신이 대부분이라, 의미 검색 대신 같은 종류면 늘 같은 근거가 붙게 한다.
+    if assessment.agent == "medication" and (source_meta().get("HEALTHKR_FI") or {}).get("enabled") is not False:
+        for cat in assessment.outputs.get("categories") or []:
+            if str(cat).strip() in HEALTHKR_CATEGORIES:
+                out.append(("HEALTHKR_FI", f"약효군 요약 · {str(cat).strip()}"))
     out = [(src, _kdri_section(ctx) if (src == "KDRI2025" and sec.startswith("KDRI 75세 이상 여자")) else sec)
            for src, sec in out]
     seen, uniq = set(), []
@@ -294,11 +303,15 @@ def evidence_for(assessment, ctx: dict | None = None, sources: list[str] | None 
     if not enabled() or not assessment.active:
         return {"snippets": [], "refs": [], "linked": [], "backend": None, "queries": [], "error": None}
     srcs = sources or AGENT_SOURCES.get(assessment.agent, [])
-    return retrieve(linked_sections(assessment, ctx), build_queries(assessment), srcs, ctx)
+    cats = None
+    if assessment.agent == "medication":            # [2026-12-01] 약학정보원 검색 결과를 조사표 약 종류로 제한
+        cats = [str(c).strip() for c in (assessment.outputs.get("categories") or []) if str(c).strip() in HEALTHKR_CATEGORIES]
+    return retrieve(linked_sections(assessment, ctx), build_queries(assessment), srcs, ctx, categories=cats)
 
 
 def retrieve(links: list, queries: list, srcs: list, ctx: dict | None = None, prefix: str = "E",
-             max_linked: int | None = None, max_search: int | None = None) -> dict:
+             max_linked: int | None = None, max_search: int | None = None,
+             categories: list | None = None) -> dict:
     """연결 조항(links: [(문헌, 조항)]) + 의미 검색(queries, srcs 문헌 안에서) → 근거 문단 묶음.
     영역 전문가(evidence_for)와 3단계 충돌 전문가(specialists.py)가 함께 쓴다. 예외를 던지지 않는다."""
     out = {"snippets": [], "refs": [], "linked": [], "backend": None, "queries": [], "error": None}
@@ -306,7 +319,8 @@ def retrieve(links: list, queries: list, srcs: list, ctx: dict | None = None, pr
         return out
     ml, ms = max_linked or MAX_LINKED, max_search or MAX_SEARCH
     out["linked"], out["queries"] = [f"{s} · {sec}" for s, sec in links], list(queries)
-    key = hashlib.sha1(json.dumps([srcs, links, queries, backend(), prefix, ml, ms, _kdri_section(ctx) if ctx else None],
+    key = hashlib.sha1(json.dumps([srcs, links, queries, backend(), prefix, ml, ms, _kdri_section(ctx) if ctx else None,
+                                   sorted(categories) if categories is not None else None],
                                   ensure_ascii=False).encode()).hexdigest()
     if key in _CACHE:
         return _CACHE[key]
@@ -320,12 +334,17 @@ def retrieve(links: list, queries: list, srcs: list, ctx: dict | None = None, pr
                 if len(rows) >= ml:
                     break
             ssrcs = [s for s in srcs if s not in SEARCH_EXCLUDE]
-            got = ([] if not ssrcs else _sb_search(queries, ssrcs, PER_QUERY) if attempt == "supabase"
-                   else [r for q in queries for r in _local_search(q, ssrcs, PER_QUERY)])
+            kq = PER_QUERY + 6 if categories is not None else PER_QUERY     # 종류로 거를 때는 후보를 넉넉히 받은 뒤 거른다
+            got = ([] if not ssrcs else _sb_search(queries, ssrcs, kq) if attempt == "supabase"
+                   else [{**r, "query": q} for q in queries for r in _local_search(q, ssrcs, kq)])
             # KDRI 연령·성별 표는 이 어르신에게 맞는 표만 (다른 연령·성별 표가 검색되면 판단을 흐림)
             mine = _kdri_section(ctx) if ctx else None
             got = [r for r in got if not (r["source_id"] == "KDRI2025" and re.match(r"KDRI (65~74세|75세 이상) (남자|여자)$", r.get("section") or "")
                                           and mine and r["section"] != mine)]
+            # [2026-12-01] 약학정보원 조항은 이 어르신 조사표의 약 종류 것만 (당뇨병약만 드시는 분에게 와파린 근거가 섞이지 않게)
+            if categories is not None:
+                got = [r for r in got if r["source_id"] != "HEALTHKR_FI" or _healthkr_allowed(r.get("section") or "", categories)]
+                got = _top_per_query(got, PER_QUERY)                      # 질의당 개수는 원래대로
             have = {(r["source_id"], r["section"]) for r in rows}
             extra = []
             for r in sorted(got, key=lambda r: -r["similarity"]):
@@ -342,6 +361,21 @@ def retrieve(links: list, queries: list, srcs: list, ctx: dict | None = None, pr
     out.update(snippets=snippets, refs=refs, backend=used)
     _CACHE[key] = out
     return out
+
+
+def _top_per_query(rows: list, k: int) -> list:
+    """질의별로 유사도 상위 k 개만 (query 키가 없으면 전체를 하나로 본다)"""
+    by = {}
+    for r in sorted(rows, key=lambda r: -r.get("similarity", 0)):
+        q = r.get("query", "")
+        if len(by.setdefault(q, [])) < k:
+            by[q].append(r)
+    return [r for v in by.values() for r in v]
+
+
+def _healthkr_allowed(section: str, categories: list) -> bool:
+    """HEALTHKR_FI 조항 이름('<종류> · <성분> …' 또는 '약효군 요약 · <종류>')이 조사표 약 종류에 해당하는가"""
+    return any(section.startswith(f"{c} · ") or section == f"약효군 요약 · {c}" for c in categories)
 
 
 def pack(rows: list, prefix: str = "E") -> tuple[list, list]:
