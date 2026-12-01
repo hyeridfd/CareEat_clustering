@@ -41,6 +41,12 @@ MAX_SUBS_PER_MEAL  = 2          # 어르신 1명 · 한 끼에 바꾸는 칸 수
 REQUIRE_RESOLVE    = True       # True: 대체로 사유가 하나 이상 사라질 때만 교체 (부분 개선만 되는 교체는 배식량 조정에 맡김)
 MAX_PRODUCTS_PER_MEAL = 2       # [2026-11-09] 시설 전체 · 한 끼에 쓰는 대체 제품 종류 (None 이면 제한 없음)
 NO_REPEAT_DAYS     = 14
+# [2026-12-01] 연구팀 결정: 당뇨·고혈압·치매 어르신은 끼니마다 고령친화식품 대체찬 1개 (개발 제품 실증)
+#   · 영양 사유가 없어도 1칸은 반드시 교체 — 그 안에서 위반 점수가 가장 낮아지는(덜 나빠지는) 제품
+#   · 2칸째는 안전 사유(피할 식재료)가 남았을 때만
+#   · 제품이 13종뿐이라 14일 반복 금지는 지킬 수 없음 → 의무 교체는 FORCED_NO_REPEAT_DAYS, 그래도 없으면 반복 허용
+FORCE_ONE_FOR_TARGET = True
+FORCED_NO_REPEAT_DAYS = 3
 MIN_GAIN           = 0.02      # V가 이 이상 줄어야 교체
 SODIUM_UP_MAX      = None      # [2026-10-19] 끔 (None). 숫자를 넣으면 기존 반찬 대비 나트륨 증가 상한(mg)
 GUARD_SLACK        = 0.02      # 대체 후 다른 기준 초과분 증가 허용치 (사실상 악화 금지)
@@ -180,6 +186,27 @@ def _read_product_table(path: str) -> list:
     return rows
 
 
+_PER_G: dict = {}
+
+
+def _fiber_per_g(nut: str = "fiber") -> dict:
+    """후보 메뉴(pool.json) 분류별 g당 영양소 중앙값 — 제품 표에 없는 식이섬유·칼륨 추정용"""
+    if nut not in _PER_G:
+        _PER_G[nut] = {}
+        try:
+            import json
+            from statistics import median
+            pool = json.load(open(os.path.join(DATA_DIR, "pool.json"), encoding="utf-8"))
+            for cat in ("국", "주찬", "부찬"):
+                vals = [float(m[nut]) / float(m["weight"]) for m in pool.get(cat, [])
+                        if m.get(nut) is not None and (m.get("weight") or 0) > 0]
+                if vals:
+                    _PER_G[nut][cat] = median(vals)
+        except Exception:
+            pass
+    return _PER_G[nut]
+
+
 def load_products(path: str = PRODUCT_XLSX) -> dict:
     """{대체 칸: [제품 dict(1회 배식량 기준)]}"""
     global _PRODUCTS
@@ -204,6 +231,15 @@ def load_products(path: str = PRODUCT_XLSX) -> dict:
             continue
         g = r["grams"]                       # 1인분 중량(g) — 영양·배식량 모두 이 값 기준
         item = {k: (v * g / 100 if v is not None else None) for k, v in per100.items()}
+        # [2026-12-01] 제품 표에 식이섬유가 없다 → 0 으로 두면 대체할수록 식이섬유가 줄어 보임.
+        #   추가 분석 전까지 같은 분류(국·주찬·부찬) 메뉴의 g당 식이섬유 중앙값으로 추정
+        #   [2026-12-01] 칼륨도 제품 표에 없음(고혈압 칼륨 700 mg 필수라 0 이면 제품이 늘 불리) → 같은 방식으로 추정
+        for nut in ("fiber", "potassium"):
+            if item.get(nut) is None:
+                fpg = _fiber_per_g(nut).get(slot)
+                if fpg is not None:
+                    item[nut] = round(fpg * g, 2)
+                    item[f"{nut}_estimated"] = True
         item.update({
             "menu_name": r["name"], "weight": g, "cost": 0, "is_product": True,
             "maker": r["maker"], "stage": r["stage"], "cook": r["cook"],
@@ -493,7 +529,8 @@ def substitute_agent(state: MealPlanState) -> dict:
                     else:
                         items.append(pool_index.get((cat_of[s], name), {"menu_name": name, **{k: 0 for k in NUT_KEYS}}))
                 base_v, base_why = _violation(items, p, base, ratio, prefs, so)
-                if base_v <= 0:
+                forced = bool(target and FORCE_ONE_FOR_TARGET)
+                if base_v <= 0 and not forced:
                     if getattr(p, "avoid", None):
                         for s_, m_ in zip(SLOTS, items):
                             h_ = safety_hits(m_, p)
@@ -506,7 +543,9 @@ def substitute_agent(state: MealPlanState) -> dict:
                 changes, cur_v, cur_why = {}, base_v, base_why
                 cur_g = _guard(items, p, ratio)
                 meal_before, meal_subs = _meal_nut(items, ratio), []
-                while len(changes) < MAX_SUBS_PER_MEAL and cur_v > 0:
+                relax = False
+                while len(changes) < MAX_SUBS_PER_MEAL and (cur_v > 0 or (forced and not changes)):
+                    must = forced and not changes                   # 의무 교체 1칸
                     best = None
                     used_now = {m["menu_name"] for m in items}
                     for slot, pslot in REPLACEABLE.items():
@@ -514,7 +553,11 @@ def substitute_agent(state: MealPlanState) -> dict:
                             continue   # 한 그릇 음식은 일반 반찬 제품으로 바꾸지 않음
                         i = SLOTS.index(slot)
                         unsafe = bool(safety_hits(items[i], p))       # 이 칸이 안전 문제로 바꿔야 하는 칸인가
-                        gap = SAFETY_NO_REPEAT if unsafe else NO_REPEAT_DAYS
+                        if forced and changes and not unsafe:
+                            continue                                  # 대상 어르신의 2칸째는 안전 사유만
+                        gap = SAFETY_NO_REPEAT if unsafe else (FORCED_NO_REPEAT_DAYS if must else NO_REPEAT_DAYS)
+                        if relax:
+                            gap = 0
                         for prod in products.get(pslot, []):
                             nm = prod["menu_name"]
                             if nm in used_now or (nm in last_used and day - last_used[nm] < gap):
@@ -527,21 +570,25 @@ def substitute_agent(state: MealPlanState) -> dict:
                                 continue
                             trial = items[:i] + [prod] + items[i + 1:]
                             tv, t_why = _violation(trial, p, base, ratio, prefs, so)
-                            if REQUIRE_RESOLVE and not unsafe and \
-                                    not ({_why_key(w) for w in cur_why} - {_why_key(w) for w in t_why}):
-                                continue                         # 사유를 하나도 없애지 못하는 교체는 하지 않음 (배식량 조정에 맡김)
                             gain = cur_v - tv
-                            tg = _guard(trial, p, ratio)
-                            if tg > cur_g + GUARD_SLACK and not unsafe:   # 대체로 다른 기준(예: 나트륨)이 나빠지면 제외 (안전 교체는 예외)
-                                continue
-                            if gain < MIN_GAIN:
-                                continue
+                            if not must:                         # 의무 교체는 아래 조건 없이 '가장 덜 나빠지는' 제품
+                                if REQUIRE_RESOLVE and not unsafe and \
+                                        not ({_why_key(w) for w in cur_why} - {_why_key(w) for w in t_why}):
+                                    continue                     # 사유를 하나도 없애지 못하는 교체는 하지 않음 (배식량 조정에 맡김)
+                                tg = _guard(trial, p, ratio)
+                                if tg > cur_g + GUARD_SLACK and not unsafe:   # 대체로 다른 기준(예: 나트륨)이 나빠지면 제외 (안전 교체는 예외)
+                                    continue
+                                if gain < MIN_GAIN:
+                                    continue
                             # 위반 감소 + 선호도 차이 가산, 동률이면 단백질 많은 제품 우선
                             score = gain + PREF_W * (_pref(prefs, prod) - _pref(prefs, items[i]))
                             k = (round(score, 6), _v(prod.get("protein")))
                             if best is None or k > best[0]:
                                 best = (k, slot, i, prod, tv)
                     if best is None:
+                        if must and not relax:                   # 반복 금지 때문에 없으면 반복 허용하고 다시
+                            relax = True
+                            continue
                         break
                     _, slot, i, prod, tv = best
                     orig = items[i]["menu_name"]
