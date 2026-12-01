@@ -2347,6 +2347,27 @@ function CarePlan({ run, eid, setErr, bare = false }) {
 const SAFETY_CODES = new Set(['allergy', 'aspiration_risk', 'texture_mismatch', 'chewing', 'hypoglycemia_risk'])
 const issueLevel = (i) => i.level || (SAFETY_CODES.has(i.code) || i.agent === 'medication' ? 1 : 2)
 
+/* [2026-12-01] 근거 문단 목록 — 항목을 누르면 AI 에게 준 문단 내용이 펼쳐진다 (예전 실행 결과에는 내용이 없음) */
+function EvidenceList({ items }) {
+  return (
+    <ul className="mt-1 space-y-0.5 text-[11px] text-muted">
+      {items.map((e) => (
+        <li key={e.tag}>
+          <details className="group">
+            <summary className="cursor-pointer list-none hover:text-navy-800">
+              <span className="inline-block w-3 text-navy-400 group-open:rotate-90 transition-transform">›</span>
+              <b className="text-navy-800">{e.tag}</b> {SRC_SHORT[e.source_id] || e.short} — {e.section}{e.page ? ` · p.${e.page}` : ''}{e.kind === 'search' ? ' (검색)' : ''}
+            </summary>
+            <p className="ml-3 mt-0.5 mb-1 whitespace-pre-line rounded-lg bg-white/70 ring-1 ring-navy-100 px-2 py-1.5 leading-5 text-navy-900">
+              {e.text || '이 실행 결과에는 문단 내용이 저장되지 않았습니다. 식단 설계를 다시 실행하면 보입니다.'}
+            </p>
+          </details>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /* Stage 1 AI 영역 전문가 판단 (근거 검색 RAG) — 요약 · 우려 · 추가 확인 · 근거 문단 */
 function AgentLlm({ g }) {
   const l = g.llm
@@ -2360,11 +2381,7 @@ function AgentLlm({ g }) {
       {(g.evidence || []).length > 0 && (
         <details>
           <summary className="cursor-pointer text-[11px] text-navy-700">근거 문단 {g.evidence.length}개</summary>
-          <ul className="mt-1 space-y-0.5 text-[11px] text-muted">
-            {g.evidence.map((e) => (
-              <li key={e.tag}><b className="text-navy-800">{e.tag}</b> {SRC_SHORT[e.source_id] || e.short} — {e.section}{e.page ? ` · p.${e.page}` : ''}{e.kind === 'search' ? ' (검색)' : ''}</li>
-            ))}
-          </ul>
+          <EvidenceList items={g.evidence} />
         </details>
       )}
       {(l.warnings || []).length > 0 && <p className="text-[11px] text-amber-700" title={l.warnings.join('\n')}>검증 경고 {l.warnings.length}건</p>}
@@ -2423,7 +2440,7 @@ function SynthesisBox({ s }) {
               {(sp.rescore || []).map((x, k) => <p key={`r${k}`}>우선순위 {x.title}: S {x.before.priority} → <b>{x.after.priority}</b> — {x.reason}</p>)}
               {(sp.evidence || []).length > 0 && (
                 <details><summary className="cursor-pointer text-[11px] text-navy-700">근거 문단 {sp.evidence.length}개</summary>
-                  <ul className="mt-1 space-y-0.5 text-[11px] text-muted">{sp.evidence.map((e) => <li key={e.tag}><b className="text-navy-800">{e.tag}</b> {SRC_SHORT[e.source_id] || e.short} — {e.section}{e.kind === 'search' ? ' (검색)' : ''}</li>)}</ul>
+                  <EvidenceList items={sp.evidence} />
                 </details>
               )}
               {(sp.warnings || []).length > 0 && <p className="text-[11px] text-amber-700" title={sp.warnings.join('\n')}>검증 경고 {sp.warnings.length}건</p>}

@@ -408,6 +408,7 @@ def pack(rows: list, prefix: str = "E") -> tuple[list, list]:
         snippets.append({"id": tag, "출처": f"{_label(r['source_id'])} — {loc}", "내용": text})
         refs.append({"tag": tag, "source_id": r["source_id"], "section": r.get("section"), "page": r.get("page"),
                      "kind": r.get("kind"), "similarity": round(float(r.get("similarity") or 0), 3),
+                     "text": text,                       # [2026-12-01] 화면 '근거 문단' 펼쳐 보기용 (AI 에게 준 문단 그대로)
                      "short": (source_meta().get(r["source_id"]) or {}).get("short") or r["source_id"]})
     return snippets, refs
 
