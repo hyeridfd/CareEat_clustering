@@ -246,6 +246,48 @@ def _batch_discrete(rows: list, max_iter: int = 60, init=None, return_score=Fals
         for j, q in enumerate(SOFT_MAX):
             smax[r, j] = getattr(c, f"{q}_max", None) or np.inf
         p0[r] = max(base, 1e-3)
+    # [2026-12-01] 당뇨·고혈압 어르신: 식단형 식사관리식품 규격(final_check.meal_spec)을 '반드시 지킬 기준'에 추가
+    #   (칼륨·식이섬유·지방 하한, %E 기준 포함) — 최종 검증과 같은 기준으로 최적화한다
+    from .final_check import basis_of, KCAL as _KC
+    QI = {k: i for i, k in enumerate(_KEYS)}
+    KC = np.array([_KC.get(k, 0) for k in _KEYS], dtype=float)
+    hmin = np.zeros((R, Q)); hmax = np.full((R, Q), np.inf); pmn = np.zeros((R, Q)); pmx = np.full((R, Q), np.inf)
+    _bcache = {}
+    for r, (p, mbs, base) in enumerate(rows):
+        key = getattr(p, "name", id(p))
+        if key not in _bcache:
+            _bcache[key] = basis_of(p)
+        kind, spec, _ = _bcache[key]
+        if kind != "meal":
+            continue
+        for n_, b_, v_, u_, _s in spec:
+            if n_ not in QI:
+                continue
+            j_ = QI[n_]
+            if u_ == "abs":
+                if b_ == "min":
+                    hmin[r, j_] = max(hmin[r, j_], v_)
+                else:
+                    hmax[r, j_] = min(hmax[r, j_], v_)
+            else:
+                if b_ == "min":
+                    pmn[r, j_] = max(pmn[r, j_], v_)
+                else:
+                    pmx[r, j_] = min(pmx[r, j_], v_)
+    hmind = np.where(hmin > 0, hmin, 1); hmaxd = np.where(np.isfinite(hmax), hmax, 1)
+    pmnd = np.where(pmn > 0, pmn, 1); pmxd = np.where(np.isfinite(pmx), pmx, 1)
+
+    def spec_viol(T, ri):                           # T (..., Q) → 규격 위반 (상대값²의 합)
+        a, ad, b, bd, c_, cd, d_, dd = hmin[ri], hmind[ri], hmax[ri], hmaxd[ri], pmn[ri], pmnd[ri], pmx[ri], pmxd[ri]
+        if T.ndim == 3:
+            a, ad, b, bd, c_, cd, d_, dd = (z[:, None] for z in (a, ad, b, bd, c_, cd, d_, dd))
+        v_ = (np.where(a > 0, np.maximum(0, (a - T) / ad), 0) ** 2).sum(-1)
+        v_ += (np.where(np.isfinite(b), np.maximum(0, (T - b) / bd), 0) ** 2).sum(-1)
+        ratio = T * KC / np.maximum(T[..., :1], 1.0)
+        v_ += (np.where(c_ > 0, np.maximum(0, (c_ - ratio) / cd), 0) ** 2).sum(-1)
+        v_ += (np.where(np.isfinite(d_), np.maximum(0, (ratio - d_) / dd), 0) ** 2).sum(-1)
+        return v_
+
     Na = V[:, :, 2]
     nfree = np.maximum(free.sum(1), 1)
     na_mean = (Na * free).sum(1) / nfree
@@ -274,6 +316,7 @@ def _batch_discrete(rows: list, max_iter: int = 60, init=None, return_score=Fals
         viol += np.where(np.isfinite(pmax[ri]), np.maximum(0, (T[:, 1] - pmax[ri]) / pmaxd[ri]) ** 2, 0)
         viol += np.where(pmin[ri] > 0, np.maximum(0, (pmin[ri] - T[:, 1]) / pmind[ri]) ** 2, 0)
         viol += np.maximum(0, (T[:, 0] - emax[ri]) / emax[ri]) ** 2 + np.maximum(0, (emin[ri] - T[:, 0]) / emin[ri]) ** 2
+        viol += spec_viol(T, ri)
         obj = (w[ri] * ((X - p0[ri][:, None]) / p0[ri][:, None]) ** 2).sum(1) + W_ENERGY * ((T[:, 0] - etg[ri]) / etg[ri]) ** 2
         obj = obj + soft_pen(T, ri)
         # 기준을 조금이라도 넘으면 고정 벌점 → 기준을 모두 맞추는 조합을 우선 (그다음 덜 줄이는 조합)
@@ -345,6 +388,7 @@ def _batch_discrete(rows: list, max_iter: int = 60, init=None, return_score=Fals
         viol += np.where(pn > 0, np.maximum(0, (pn - T[..., 1]) / pnd) ** 2, 0)
         ex, en, et = emax[rr][:, None], emin[rr][:, None], etg[rr][:, None]
         viol += np.maximum(0, (T[..., 0] - ex) / ex) ** 2 + np.maximum(0, (en - T[..., 0]) / en) ** 2
+        viol += spec_viol(T, rr)
         pp = p0[rr][:, None, None]
         obj = (w[rr][:, None, :] * ((Xc - pp) / pp) ** 2).sum(-1) + W_ENERGY * ((T[..., 0] - et) / et) ** 2
         obj = obj + soft_pen(T, rr)
@@ -567,6 +611,15 @@ def serving_agent(state: MealPlanState) -> dict:
             _chk("포화지방", sat_val, None, getattr(c, "sat_fat_max", None), "g")
             _chk("지방", fat_val, None, getattr(c, "fat_max", None), "g")
 
+            # [2026-12-01] 당뇨·고혈압: 식단형 규격 항목도 같은 표시로 (최종 검증과 같은 판정)
+            from .final_check import basis_of as _bo, _judge as _jg
+            _k, _sp, _ = _bo(p)
+            if _k == "meal":
+                have = {x["항목"] for x in miss}
+                for x in _jg(_sp, {"energy": e_val, "protein": p_val, "sodium": s_val, "carb": c_val, "fat": fat_val,
+                                   "sugar": sug_val, "sat_fat": sat_val, "fiber": f_val, "potassium": k_val}):
+                    if x["항목"] not in have:
+                        miss.append({k2: x[k2] for k2 in ("항목", "값", "기준", "방향", "단위")})
             entry = {
                 **srv,
                 "기준미충족": miss,
