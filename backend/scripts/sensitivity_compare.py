@@ -37,7 +37,7 @@ SCENARIOS = {
     "추정가격x0.5": {"imputed_scale": 0.5}, "추정가격x1.5": {"imputed_scale": 1.5},
     "포장3인분": {"pack_assume": 3}, "포장10인분": {"pack_assume": 10},
 }
-KEYCOLS = ["끼니 충족률 평균(%)", "조정불가 비율(%)", "최종검증 통과율(%)", "1인 하루 비용(원)", "  대체 제품(원)",
+KEYCOLS = ["끼니 충족률 평균(%)", "조정불가 비율(%)", "안전 위반 칸(합계)", "최종검증 통과율(%)", "1인 하루 비용(원)", "  대체 제품(원)",
            "끼니당 제품 종류", "남은 인분(폐기)", "폐기율(%)", "실행시간(초)"]
 
 
@@ -62,7 +62,7 @@ def main():
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     order = ["F1", "F2", "F3"]
-    PC.POLICY = "target1"
+    PC.PE.POLICY = "target1"
     PC.SA.FORCE_ONE_FOR_TARGET = True
 
     print("공통 식단·어르신 준비 중 (MOEA/D) …")

@@ -71,7 +71,7 @@ def main():
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     order = ["F1", "F2", "F3"]
-    PC.POLICY = "target1"
+    PC.PE.POLICY = "target1"
     PC.SA.FORCE_ONE_FOR_TARGET = True
 
     print("공통 식단·어르신 준비 중 (MOEA/D) …")
@@ -82,14 +82,14 @@ def main():
     print(f"  시나리오 어르신 {len(base)}명 · {len(ctx.records)}끼 · 가격 {src}")
 
     meal_t = []
-    orig = PC.solve_meal
+    orig = PC.PE.solve_meal
 
     def timed(*args, **kw):
         t = time.time()
         out = orig(*args, **kw)
         meal_t.append(time.time() - t)
         return out
-    PC.solve_meal = timed
+    PC.PE.solve_meal = timed
 
     rows = []
     for n in a.sizes:
@@ -106,12 +106,12 @@ def main():
             rows.append({"어르신 수": n, "대상 어르신(제품 의무)": n_target, "모델": mdl, "끼니 수": len(ctx.records),
                          "전체 시간(초)": round(secs, 1), "끼니당 평균(초)": round(float(mt.mean()), 2),
                          "끼니당 최대(초)": round(float(mt.max()), 2), "28일 환산(분)": round(float(mt.mean()) * 84 / 60, 1),
-                         **{k: s[k] for k in ["끼니 충족률 평균(%)", "조정불가 비율(%)", "최종검증 통과율(%)", "1인 하루 비용(원)",
+                         **{k: s[k] for k in ["끼니 충족률 평균(%)", "조정불가 비율(%)", "안전 위반 칸(합계)", "최종검증 통과율(%)", "1인 하루 비용(원)",
                                               "끼니당 제품 종류", "폐기율(%)"]}})
             r = rows[-1]
             print(f"  {n:>4}명 {mdl}: 끼니당 평균 {r['끼니당 평균(초)']}초 · 최대 {r['끼니당 최대(초)']}초 · 28일 환산 {r['28일 환산(분)']}분 · "
                   f"충족률 {r['끼니 충족률 평균(%)']}% · 최종검증 {r['최종검증 통과율(%)']}% · 폐기율 {r['폐기율(%)']}%")
-    PC.solve_meal = orig
+    PC.PE.solve_meal = orig
     from diet import pipeline as P
     P.ps_end(ps)
 

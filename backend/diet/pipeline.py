@@ -802,14 +802,30 @@ def ps_substitute(ps: dict, progress=None) -> dict:
     return {**ps, "sub": sub, "personal": personal, "sub_products": sub_products}
 
 
+def ps_personalize(ps: dict, progress=None) -> dict:
+    """[2026-12-01] 개인화(대체찬 + 배식량) — 기본은 정확해(personalize_exact, M3)
+    DIET_PERSONALIZE=heuristic 이거나 정확해가 실패하면 기존 방식(대체찬 탐욕 → 배식량 국소탐색)"""
+    from . import personalize_exact as PE
+    if PE.MODE != "heuristic":
+        try:
+            if progress: progress("개인화(정확해: 배식량·대체찬·포장 동시 결정)")
+            return PE.personalize(ps, progress)
+        except Exception as e:                       # 정확해 실패가 설계 전체를 멈추지 않게
+            print(f"[개인화] 정확해 실패 → 기존 방식으로 대체: {type(e).__name__}: {e}")
+            out = ps_substitute(ps, progress)
+            return {**out, "personalizer": {"method": "heuristic", "fallback": True, "error": f"{type(e).__name__}: {str(e)[:200]}"}}
+    out = ps_substitute(ps, progress)
+    return {**out, "personalizer": {"method": "heuristic", "fallback": False}}
+
+
 def ps_serve(ps: dict, progress=None) -> dict:
-    """개인 배식률"""
+    """개인 배식률 (정확해가 정한 칸별 배식 단계가 있으면 그대로 — serving_pre)"""
     from .serving_agent import serving_agent
     records = ps["records"]
     if progress: progress("개인별 배식량 계산 0/%d끼" % len(records))
     cb = (lambda i, n: progress(f"개인별 배식량 계산 {i}/{n}끼")) if progress else None
     serving = serving_agent({**ps["state"], "personal_menus": ps["personal"], "sub_products": ps["sub_products"],
-                             "progress_cb": cb})["serving_map"]
+                             "serving_pre": ps.get("serving_pre"), "progress_cb": cb})["serving_map"]
     return {**ps, "serving": serving}
 
 
@@ -818,7 +834,7 @@ def personalize_and_serve(pool, records, profiles, meta, inv_model=None, product
     """식사형태 → 대체찬 → 배식률 → 결과 정리 (시설 그래프 밖에서 쓸 때: 식단 수정 후 다시 계산 등)"""
     ps = ps_begin(pool, records, profiles, inv_model, product_scores)
     try:
-        ps = ps_serve(ps_substitute(ps_meal_form(ps, progress), progress), progress)
+        ps = ps_serve(ps_personalize(ps_meal_form(ps, progress), progress), progress)
     finally:
         ps_end(ps)
     return ps_assemble(ps, meta, progress, inventory)
@@ -839,7 +855,8 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
         ch = personal.get(k, {})
         menus = {s: ch.get(s, base.get(s)) for s, _ in SLOT_CATS}
         by_res[eid].append({"일차": day, "끼니": meal, "메뉴": menus,
-                            "대체": [s for s in ch if s not in ("밥", "김치")] , "식사형태변경": [s for s in ch if s in ("밥", "김치")],
+                            "대체": [s for s in ch if s not in ("밥", "김치") or (ps["sub_products"].get(ch[s]) or {}).get("is_product")],
+                            "식사형태변경": [s for s in ch if s in ("밥", "김치") and not (ps["sub_products"].get(ch[s]) or {}).get("is_product")],
                             **{x: v.get(x) for x in ("밥", "국", "주찬", "부찬1", "부찬2", "김치", "ratio", "예상열량", "예상단백질",
                                                     "예상나트륨", "예상탄수화물", "예상지방", "예상당류", "예상포화지방", "예상식이섬유", "예상칼륨",
                                                     "열량OK", "단백질OK", "나트륨OK", "식이섬유OK", "칼륨OK", "탄수화물OK", "칸별비율", "조정결과", "기준미충족")}})
@@ -930,6 +947,7 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
         "residents": residents, "servings": dict(by_res),
         "serving_summary": dict(tot), "substitution_reasons": dict(reason_tot),
         "final_check": final,
+        "personalizer": ps.get("personalizer") or {"method": "heuristic"},
     }
 
 

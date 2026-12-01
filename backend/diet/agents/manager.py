@@ -212,17 +212,51 @@ def to_json(result: dict) -> dict:
     return {eid: {"agents": [a.to_dict() for a in v["agents"]], "synth": v["synth"]} for eid, v in result.items()}
 
 
+# [2026-12-01] 제품(원재료 정보 없음)은 이름으로 판단 — 이름에 흔히 숨어 있는 재료를 추정해 함께 본다 (추후 원재료 정보로 고도화)
+#   (패턴, 추정 재료) — 패턴은 정규식. '전'은 '전복'과 구분하려고 끝에 올 때만
+NAME_IMPLIES = [
+    (r"(까스|커틀릿|돈가스|돈까스)", ["밀가루", "빵가루", "달걀", "돼지"]),
+    (r"(튀김|강정|탕수|프라이드|치킨너겟|너겟)", ["밀가루"]),
+    (r"(부침|빈대떡|지짐|[가-힣]전($|[\s(\[]))", ["밀가루", "달걀"]),
+    (r"(만두|교자|딤섬)", ["밀가루", "돼지"]),
+    (r"(어묵|오뎅|피쉬볼)", ["생선", "밀가루"]),
+    (r"(동그랑땡|완자)", ["돼지", "달걀", "밀가루"]),
+    (r"(함박|햄버그|미트볼|떡갈비)", ["소고기", "돼지", "달걀", "빵가루"]),
+    (r"(카레)", ["밀가루", "우유"]),
+    (r"(짜장|자장)", ["밀가루", "대두", "돼지"]),
+    (r"(된장|청국장|쌈장|강된장)", ["대두"]),
+    (r"(두부|비지|유부)", ["대두"]),
+    (r"(계란말이|달걀말이|오믈렛|스크램블|지단|에그)", ["달걀"]),
+    (r"(크림|치즈|그라탕|라떼|밀크|우유)", ["우유"]),
+    (r"(마요)", ["달걀"]),
+    (r"(국수|면$|우동|수제비|칼국수|파스타|스파게티)", ["밀가루"]),
+    (r"(새우젓|젓갈|액젓)", ["새우", "젓갈"]),
+    (r"(해물|해산물|씨푸드)", ["해물", "새우", "오징어", "조개"]),
+    (r"(맛살|크래미|게맛살)", ["게살", "생선"]),
+]
+
+
+def implied_ingredients(name: str) -> list:
+    out = []
+    for pat, ings in NAME_IMPLIES:
+        if re.search(pat, name or ""):
+            out += ings
+    return out
+
+
 def matches_avoid(ingredients: dict, name: str, avoid: list) -> list:
-    """메뉴(재료 g) 또는 제품(이름)에 걸리는 피할 식재료 → [사유]"""
+    """메뉴(재료 g) 또는 제품(이름)에 걸리는 피할 식재료 → [사유]
+    [2026-12-01] 연구팀 결정: 양 기준(min_g) 없이 조금이라도 들어 있으면 피함 · 제품은 이름 + 이름에서 추정한 재료로 판단"""
     hits = []
+    ext = (name or "") + " " + " ".join(implied_ingredients(name)) if (name and not ingredients) else name
     for a in avoid or []:
         kws = a["keywords"]
         if ingredients:
             g = sum(v for ing, v in ingredients.items() if any(k in ing for k in kws))
-            if g > 0 and g >= (a.get("min_g") or 0):
+            if g > 0:
                 hits.append(a["reason"])
                 continue
         # 재료 정보가 없는 제품은 이름으로 판단 (양을 모르므로 min_g 규칙도 보수적으로 제외)
-        if name and not ingredients and any(k in name for k in kws):
+        if name and not ingredients and any(k in ext for k in kws):
             hits.append(a["reason"])
     return hits

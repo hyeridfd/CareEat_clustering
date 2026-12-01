@@ -134,7 +134,7 @@ class MedicationAgent(DomainAgent):
             if action in ("avoid", "limit", "check_strong") and r["ingredients"]:
                 # 자몽처럼 피하기 쉬운 식품은 종류만 알아도 제외(값싼 예방), 나머지는 약 이름이 확인될 때만
                 a.avoid.append(self.avoid(keywords=r["ingredients"], reason=r["title"], hard=True,
-                                          min_g=float(r.get("min_g") or 0), severity=r["severity"], source=r["source"]))
+                                          min_g=0.0, severity=r["severity"], source=r["source"]))   # [12/1] 양 기준 없음 (연구팀 결정)
             a.issues.append(self.issue(
                 code=r["id"], title=r["title"] + (" — 약 이름 확인 필요" if action == "check" else ""),
                 severity=r["severity"], urgency=r["urgency"],
@@ -156,7 +156,7 @@ class MedicationAgent(DomainAgent):
             strong = [f for f in uniq.values() if f["action"] in ("avoid", "limit")]
             for f in strong:
                 a.avoid.append(self.avoid(keywords=f["ingredients"], reason=f"{short}: {f['cat']}", hard=True,
-                                          min_g=0.0 if f["action"] == "avoid" else 10.0, severity=0.6, source="MFDS_EASY"))
+                                          min_g=0.0, severity=0.6, source="MFDS_EASY"))   # [12/1] 양 기준 없음 (연구팀 결정)
             # 식단과 관련된 분류만 '문제'로 올린다 (알코올·카페인은 돌봄 안내에만)
             cats = sorted({f["cat"] for f in uniq.values() if f["cat"] in MFDS_MEAL_CATS})
             if cats:

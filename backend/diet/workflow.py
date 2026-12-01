@@ -227,8 +227,8 @@ def meal_form(state: FacilityState, config: RunnableConfig) -> dict:
 
 
 def substitute(state: FacilityState, config: RunnableConfig) -> dict:
-    from .pipeline import ps_substitute
-    return {"ps": ps_substitute(state["ps"], _say(config))}
+    from .pipeline import ps_personalize               # [2026-12-01] 정확해(M3) 기본 · 실패 시 기존 방식
+    return {"ps": ps_personalize(state["ps"], _say(config))}
 
 
 def serve(state: FacilityState, config: RunnableConfig) -> dict:

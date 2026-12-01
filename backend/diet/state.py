@@ -60,6 +60,7 @@ class MealPlanState(TypedDict):
     # ── 10. 선호도 학습 ──────────────────────────────────────
     preference_weights: Optional[dict]  # {name: {menu_name: score 0~1}}
     personal_menus:     Optional[dict]  # {name||day||meal: {slot: menu}}
+    serving_pre:        Optional[dict]  # [2026-12-01] 정확해가 정한 칸별 배식 단계 {name||day||meal: ({칸: 단계}, 조정결과)}
     substitutions:      Optional[list]  # [2026-10-18] 대체찬 상세 (substitute_agent)
     sub_products:       Optional[dict]  # [2026-10-18] 대체 제품 {제품명: 1회 영양 dict}
     porridge_plan:      Optional[list]  # [2026-10-19] 죽식 영양죽 계획 [{일차, 끼니, 죽, 사용 재고}]

@@ -505,8 +505,10 @@ def serving_agent(state: MealPlanState) -> dict:
     _cb = state.get("progress_cb")          # 서버 진행률 표시용 (끼니 i / 전체)
 
     # [빠른 배식] 칸별 비율을 끼니 묶음(CHUNK끼) 단위로 한꺼번에 계산해 둠
-    pre = {}
-    if BALANCED_SERVING and FAST_SERVING:
+    pre = dict(state.get("serving_pre") or {})      # [2026-12-01] 정확해(personalize_exact)가 정한 칸별 배식 단계
+    if pre:
+        print(f"  정확해 배식 단계 사용 — {len(pre)}건 (배식량 탐색 생략)")
+    if BALANCED_SERVING and FAST_SERVING and not pre:
         CHUNK = 14
         rows_all = list(df.iterrows())
         for c0 in range(0, len(rows_all), CHUNK):
