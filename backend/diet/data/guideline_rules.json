@@ -515,6 +515,16 @@
    "status": "일치",
    "note": "[2026-11-10] 목표 열량 = 체중 × 30 kcal/일 ÷ 3. BMI 25 이상이면 조정체중(BMI 25 에 해당하는 체중, thresholds.protein_weight_bmi_cap) — 단백질과 같은 방식. 체중이 없으면 예전 BMI 점수 방식"
   },
+  "kdri.protein_min_pct": {
+   "nutrient": "protein", "bound": "min", "value": 0.1, "unit": "pctE", "kcal_per_g": 4, "source": "KDRI2025",
+   "section": "KDRI 에너지 적정비율",
+   "note": "[2026-12-01] 연구팀 결정: 단백질 에너지적정비율 10~20% (ESPEN 체중당 기준보다 KDRI 우선)"
+  },
+  "kdri.protein_max": {
+   "nutrient": "protein", "bound": "max", "value": 0.2, "unit": "pctE", "kcal_per_g": 4, "source": "KDRI2025",
+   "section": "KDRI 에너지 적정비율",
+   "note": "[2026-12-01] 연구팀 결정: 단백질 에너지적정비율 상한 20% — 목표 열량 기준 g 으로 환산해 끼니 상한으로 적용"
+  },
   "kdri.carb_min": {
    "nutrient": "carb",
    "bound": "min",

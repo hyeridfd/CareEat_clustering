@@ -187,25 +187,26 @@ class BodyAgent(DomainAgent):
                 a.issues.append(self.issue(code="sarcopenia_risk", title=f"일상생활 기능 저하 (K-MBI {pct * 100:.0f}%) — 근감소 위험",
                                            **SC("sarcopenia_risk"), nutrients=["protein"], action="increase",
                                            evidence=[f"K-MBI {ks:.0f}/{km:.0f}"], source="SARCOPENIA_KR"))
-        # [2026-11-10] 단백질 개인 하한 = max(공통 기준 하루 50 g ÷ 3, 체중 × g/kg ÷ 3)
-        #   ESPEN R2: 노인 최소 1.0 g/kg/일, 영양불량·저체중·근감소 위험이면 1.2 g/kg/일 이상
+        # [2026-12-01] 연구팀 결정: 단백질은 ESPEN(체중당 1.0~1.2 g/kg) 대신 KDRI 2025 우선
+        #   개인 하한 = KDRI 권장섭취량(성별·나이: 남 60 · 여 50 g/일) ÷ 3, 단백질 에너지적정비율 10~20% 는
+        #   공통 기준(kdri.protein_min_pct·kdri.protein_max)으로 적용. ESPEN 값은 참고로만 기록
+        #   (예전: max(50 g ÷ 3, 체중 × g/kg ÷ 3) → 열량 목표가 낮은 분은 단백질이 열량의 20%를 넘는 문제)
+        need = round(kdri(female, age)["protein"] / 3, 1)
+        a.outputs["protein_need_meal"] = need
+        a.outputs["protein_basis"] = "KDRI 2025 권장섭취량"
+        a.constraints.append(self.spec("protein", "min", need, source="KDRI2025"))
         if w:
             risk = any(i.code in ("underweight", "malnutrition_risk", "sarcopenia_risk") for i in a.issues)
             per_kg = C("body.protein_per_kg_risk" if risk else "body.protein_need_per_kg")["value"]
-            from ..base_standard import PROTEIN_DAILY_MIN
-            # 비만이면 실제 체중 대신 조정체중(표준체중 + 초과분 × 0.25)으로 계산 — 과도한 하한 방지
             wt = adjusted_weight(w, c.get("height_cm"), bmi, female)
-            need = round(max(PROTEIN_DAILY_MIN / 3, per_kg * wt / 3), 1)
-            a.outputs["protein_need_meal"] = need
+            a.outputs["protein_espen_meal"] = round(per_kg * wt / 3, 1)        # 참고 (기준에는 쓰지 않음)
             a.outputs["protein_per_kg"] = per_kg
             if wt != w:
                 a.outputs["protein_weight_used"] = wt
-            a.constraints.append(self.spec("protein", "min", need, source="ESPEN_GERIATRIC"))
         a.summary = f"목표 열량 {e:.0f}kcal/끼" + (" (30kcal/kg" + (f", 조정체중 {a.outputs['energy_weight_used']}kg" if a.outputs.get("energy_weight_used") != w else "") + ")"
                                                  if "energy_by_weight" in a.outputs else "") + (f" · BMI {bmi}" if bmi else "") + \
-                    (f" · 단백질 ≥{a.outputs['protein_need_meal']}g/끼 ({a.outputs['protein_per_kg']}g/kg"
-                     + (f", 조정체중 {a.outputs['protein_weight_used']}kg" if "protein_weight_used" in a.outputs else "") + ")"
-                     if "protein_need_meal" in a.outputs else "")
+                    (f" · 단백질 ≥{a.outputs['protein_need_meal']}g/끼 (KDRI 2025 권장섭취량"
+                     + (f" · 참고 ESPEN {a.outputs['protein_espen_meal']}g" if "protein_espen_meal" in a.outputs else "") + ")")
         return a
 
 

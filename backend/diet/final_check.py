@@ -68,7 +68,12 @@ def meal_spec(diseases: list) -> list:
 def day_spec(p) -> list:
     sex = "male" if str(getattr(getattr(p, "sex", ""), "value", getattr(p, "sex", ""))).lower().startswith("m") else "female"
     grp = "75+" if (getattr(p, "age", 80) or 80) >= 75 else "65-74"
-    t = KDRI_DAILY[(grp, sex)]
+    try:                                             # 에이전트와 같은 표 (data/kdri_targets.json, 원문 대조 완료)
+        from .agents.domain import kdri
+        k = kdri(sex == "female", getattr(p, "age", 80) or 80)
+        t = {"energy": k["energy"], "protein": k["protein"], "fiber": k["fiber"], "sodium": k["na"]}
+    except Exception:
+        t = KDRI_DAILY[(grp, sex)]
     src = f"KDRI 2025 {grp.replace('-', '~').replace('+', '세 이상')}{'세' if grp == '65-74' else ''} {'남' if sex == 'male' else '여'}"
     spec = [("energy", "min", t["energy"] * 0.9, "abs", src + " 에너지필요추정량 −10%"),
             ("energy", "max", t["energy"] * 1.1, "abs", src + " 에너지필요추정량 +10%"),
