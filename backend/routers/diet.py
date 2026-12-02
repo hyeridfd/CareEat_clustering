@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from care.data import fetch_all
@@ -267,6 +267,40 @@ def get_run(run_id: str, user: dict = Depends(require_staff)):
     sb, home = get_supabase(), user["scope_home"]
     return _one(sb.table("diet_runs").select("*").eq("id", run_id).eq("nursing_home_id", home).execute(),
                 "식단 설계 결과를 찾을 수 없습니다.")
+
+
+@router.post("/runs/{run_id}/heritage-compare")
+def heritage_compare(run_id: str, file: UploadFile = File(...), all_days: bool = Form(False), seed: int = Form(7),
+                     user: dict = Depends(require_staff)):
+    """[2026-12-02] 헤리티지(기존 요양원) 제공 식단 엑셀 ↔ 이 설계 결과 — 전체 영양성분 · NAR/MAR · DDS 비교
+    엑셀의 이름은 같은 요양원 어르신과 연결하는 데만 쓰고 결과에는 식별번호·elderly_id 만 남긴다. 결과는 result.heritage_compare 에 저장."""
+    import io
+    from types import SimpleNamespace
+    from diet import heritage_compare as HC
+    sb, home = get_supabase(), user["scope_home"]
+    run = get_run(run_id, user)
+    try:
+        raw = HC.read_heritage(io.BytesIO(file.file.read()))
+    except SystemExit as e:
+        raise HTTPException(400, str(e))
+    names = raw[["식별번호", "이름"]].drop_duplicates() if "이름" in raw.columns else None
+    raw = raw.drop(columns=[c for c in ("이름",) if c in raw.columns])
+    gmap = HC.group_map(raw, None)
+    H, missing = HC.heritage_days(raw, gmap)
+    hid2eid, unlinked = HC.link_names(sb, home, names)
+    rows = sb.table("diet_servings").select("elderly_id,meals").eq("run_id", run_id).execute().data or []
+    result = {**(run.get("result") or {}), "menu": run.get("menu"), "servings": {x["elderly_id"]: x["meals"] for x in rows}}
+    n_days = int(H["day"].nunique())
+    try:
+        _, T, per, _, q, days, _ = HC.analyze(H, n_days, result, hid2eid, SimpleNamespace(all_days=all_days, seed=seed))
+    except SystemExit as e:
+        raise HTTPException(400, f"{e} — 엑셀의 이름이 이 요양원 어르신과 맞는지 확인하세요 (연결 안 됨 {len(unlinked)}명)")
+    out = HC.payload(per, T, days, n_days, missing, q, hid2eid, unlinked, all_days, seed, gmap)
+    out.update({"file": file.filename, "created_at": get_kst_now()})
+    res = run.get("result") or {}
+    res["heritage_compare"] = out
+    sb.table("diet_runs").update(_jsonable({"result": res})).eq("id", run_id).execute()
+    return _jsonable(out)
 
 
 @router.get("/runs/{run_id}/servings/{eid}")

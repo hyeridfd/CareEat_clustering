@@ -882,6 +882,17 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
     from .final_check import check as final_check
     final = final_check(dict(by_res), profiles)
 
+    # ── [2026-12-01] 영양 품질: 전체 영양성분 · NAR/MAR · DDS (공통 식단 1인분 · 어르신별 개별 식단) ──
+    quality = None
+    try:
+        from .nutrition_quality import assess_design
+        pidx_q = {(c, m["menu_name"]): m for c, ms in pool.items() for m in ms}
+        sp_q = ps.get("sub_products") or {}
+        resolve = lambda s, nm: pidx_q.get(({"부찬1": "부찬", "부찬2": "부찬"}.get(s, s), nm)) or sp_q.get(nm)
+        quality = assess_design(records, pool, dict(by_res), profiles, meta, resolve)
+    except Exception as e:                                  # 품질 계산 실패가 설계 결과를 막지 않게
+        print(f"[영양 품질] 계산 실패: {type(e).__name__}: {e}")
+
     # ── 대체찬 지침 · 발주 · 제품 합계 · 입소자별 요약 ──
     subs = []
     for s in sub.get("substitutions") or []:
@@ -948,6 +959,7 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
         "serving_summary": dict(tot), "substitution_reasons": dict(reason_tot),
         "final_check": final,
         "personalizer": ps.get("personalizer") or {"method": "heuristic"},
+        "nutrition_quality": quality,
     }
 
 

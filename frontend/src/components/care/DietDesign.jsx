@@ -31,6 +31,7 @@ const SUBTABS = [
   { key: 'stock', label: '재고 리포트' },
   { key: 'subsum', label: '대체찬 요약' },
   { key: 'subs', label: '대체찬·죽' },
+  { key: 'quality', label: '영양 품질' },
   { key: 'settings', label: '재고·선호도·설정' },
 ]
 // 진행 문구 → 전체 진행률(0~1). 실측: 최적화 ≈ 절반, 개인별 배식량 ≈ 절반, 나머지는 몇 초
@@ -600,6 +601,8 @@ export default function DietDesign({ facilityPlan = false }) {
         <PurchaseTab run={live} />
       ) : sub === 'subsum' ? (
         <SubsSummaryTab run={live} />
+      ) : sub === 'quality' ? (
+        <QualityTab run={live} />
       ) : (
         <SubsTab run={live} />
       )}
@@ -2564,6 +2567,352 @@ function AgentPanel({ a }) {
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+/* ─────────────────────────── [2026-12-01] 영양 품질 — 전체 영양성분 · NAR/MAR · DDS ───────────────────────────
+   공통 식단(1인분 그대로, 시설 평균 권장량 기준)과 어르신별 개별 식단(배식량 조정·대체찬 후, 본인 성별·연령 권장량 기준)
+   NAR = 하루 제공량 ÷ KDRI 2025 권장섭취량(1 상한) · MAR = 9개 영양소 NAR 평균 · DDS = 5개 식품군 중 최소량 이상 제공된 군 수 */
+const Q_ORDER = ['energy', 'carb', 'protein', 'fat', 'sat_fat', 'sugar', 'fiber', 'sodium', 'potassium', 'ca', 'fe', 'p', 'va', 'b1', 'b2', 'b3', 'vc']
+const fmtQ = (v) => (v == null ? '–' : Math.abs(v) >= 100 ? Math.round(v).toLocaleString() : Number(v).toFixed(1))
+const narTone = (v) => (v >= 1 ? 'bg-emerald-500' : v >= 0.75 ? 'bg-amber-400' : 'bg-rose-400')
+
+function NarBars({ nar, keys, labels }) {
+  return (
+    <div className="space-y-1">
+      {keys.filter((k) => nar?.[k] != null).map((k) => (
+        <div key={k} className="grid grid-cols-[120px_1fr_44px] items-center gap-2 text-xs">
+          <span className="truncate text-navy-800">{(labels[k] || k).replace(/\(.*\)/, '')}</span>
+          <div className="h-2.5 rounded-full bg-navy-50 overflow-hidden">
+            <div className={`h-full rounded-full ${narTone(nar[k])}`} style={{ width: `${Math.min(100, nar[k] * 100)}%` }} />
+          </div>
+          <span className="text-right tabular-nums text-navy-900">{nar[k].toFixed(2)}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function DdsBlock({ avg, groups, nDays }) {
+  const dist = avg?.dds_dist || {}
+  const maxD = Math.max(1, ...Object.values(dist))
+  return (
+    <div className="grid sm:grid-cols-2 gap-4">
+      <div>
+        <p className="text-[11px] text-muted mb-1">식품군별 제공 일수 (최소량 이상 · {nDays}일 중)</p>
+        <div className="space-y-1">
+          {groups.map((g) => {
+            const n = avg?.group_days?.[g] ?? 0
+            return (
+              <div key={g} className="grid grid-cols-[120px_1fr_44px] items-center gap-2 text-xs">
+                <span className="truncate text-navy-800">{g}</span>
+                <div className="h-2.5 rounded-full bg-navy-50 overflow-hidden">
+                  <div className="h-full rounded-full bg-navy-500" style={{ width: `${nDays ? (n / nDays) * 100 : 0}%` }} />
+                </div>
+                <span className="text-right tabular-nums">{n}일</span>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+      <div>
+        <p className="text-[11px] text-muted mb-1">하루 DDS 분포 (일수)</p>
+        <div className="flex items-end gap-2 h-20">
+          {[0, 1, 2, 3, 4, 5].map((k) => (
+            <div key={k} className="flex-1 flex flex-col items-center justify-end gap-1">
+              <span className="text-[10px] tabular-nums text-muted">{dist[k] || 0}</span>
+              <div className="w-full rounded-t bg-navy-400" style={{ height: `${((dist[k] || 0) / maxD) * 56}px` }} />
+              <span className="text-[10px] text-navy-800">{k}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function NutTable({ avg, refv, labels }) {
+  const rows = Q_ORDER.filter((k) => avg?.nut?.[k] != null).map((k) => {
+    const r = refv?.[k]
+    return { k, name: labels[k] || k, v: avg.nut[k], ref: r, pct: r ? Math.round((avg.nut[k] / r) * 100) : null }
+  })
+  return (
+    <Table minW={420} rowKey={(r) => r.k} rows={rows} cols={[
+      { key: 'name', label: '영양성분' },
+      { key: 'v', label: '하루 평균', right: true, render: (r) => fmtQ(r.v) },
+      { key: 'ref', label: '권장량(KDRI 2025)', right: true, render: (r) => (r.ref ? fmtQ(r.ref) : '–') },
+      { key: 'pct', label: '권장량 대비', right: true, render: (r) => (r.pct == null ? '–' : <span className={r.k === 'sodium' ? (r.pct > 100 ? 'text-rose-700' : '') : r.pct >= 100 ? 'text-emerald-700' : r.pct >= 75 ? 'text-amber-700' : 'text-rose-700'}>{r.pct}%</span>) },
+    ]} />
+  )
+}
+
+function DayStrip({ days }) {
+  if (!days?.length) return null
+  return (
+    <div className="overflow-x-auto">
+      <div className="flex gap-1 min-w-max">
+        {days.map((d) => (
+          <div key={d.day} className="w-12 text-center" title={`${d.day} · MAR ${d.mar} · DDS ${d.dds} (${(d.dds_groups || []).join(', ')})`}>
+            <div className="h-14 flex items-end justify-center gap-0.5">
+              <div className={`w-3 rounded-t ${narTone(d.mar)}`} style={{ height: `${d.mar * 52}px` }} />
+              <div className="w-3 rounded-t bg-navy-400" style={{ height: `${(d.dds / 5) * 52}px` }} />
+            </div>
+            <p className="text-[10px] text-muted">{d.day}</p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-1 text-[11px] text-muted"><span className="inline-block w-2 h-2 rounded-sm bg-emerald-500 mr-1" />MAR (0~1) <span className="inline-block w-2 h-2 rounded-sm bg-navy-400 ml-3 mr-1" />DDS (0~5) · 막대에 마우스를 올리면 값</p>
+    </div>
+  )
+}
+
+function QualityView({ title, sub, block, q }) {
+  const a = block?.avg
+  if (!a) return <p className="text-sm text-muted">자료가 없습니다.</p>
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <Stat label="MAR (평균 영양소 적정도)" value={a.mar?.toFixed(2)} sub="9개 영양소 · 1 = 모두 권장량 이상" />
+        <Stat label="DDS (식이다양성)" value={a.dds} unit="/ 5" sub="하루 평균 식품군 수" />
+        <Stat label="열량" value={fmtQ(a.nut?.energy)} unit="kcal/일" sub={block.ref?.energy ? `권장 ${fmtQ(block.ref.energy)}` : ''} />
+        <Stat label="단백질" value={fmtQ(a.nut?.protein)} unit="g/일" sub={block.ref?.protein ? `권장 ${fmtQ(block.ref.protein)}` : ''} />
+      </div>
+      {sub && <p className="text-[11px] text-muted">{sub}</p>}
+      <div className="grid lg:grid-cols-2 gap-5">
+        <div>
+          <p className="text-xs font-bold text-navy-900 mb-2">NAR (영양소별 적정도 · 하루 평균)</p>
+          <NarBars nar={a.nar} keys={q.mar_keys} labels={q.labels} />
+          <p className="mt-3 text-[11px] text-muted mb-1">참고 (MAR 에는 넣지 않음)</p>
+          <NarBars nar={a.nar} keys={q.nar_extra} labels={q.labels} />
+        </div>
+        <div>
+          <p className="text-xs font-bold text-navy-900 mb-2">전체 영양성분 (하루 평균)</p>
+          <NutTable avg={a} refv={block.ref} labels={q.labels} />
+        </div>
+      </div>
+      <div>
+        <p className="text-xs font-bold text-navy-900 mb-2">DDS · 식품군</p>
+        <DdsBlock avg={a} groups={q.groups} nDays={block.days?.length || 0} />
+      </div>
+      <div>
+        <p className="text-xs font-bold text-navy-900 mb-2">날짜별 MAR · DDS</p>
+        <DayStrip days={block.days} />
+      </div>
+    </div>
+  )
+}
+
+function QualityTab({ run }) {
+  const q = run.result?.nutrition_quality
+  const residents = run.result?.residents || []
+  const [mode, setMode] = useState('common')
+  const [eid, setEid] = useState(residents[0]?.elderly_id || null)
+  const [find, setFind] = useState('')
+  if (!q) return <div className="surface p-10 text-center text-sm text-muted">이 설계 결과에는 영양 품질 자료가 없습니다. 식단 설계를 다시 실행하면 계산됩니다.</div>
+  const rows = residents.filter((r) => q.residents?.[r.elderly_id]?.avg?.mar != null).map((r) => {
+    const a = q.residents[r.elderly_id].avg
+    const low = q.mar_keys.filter((k) => a.nar?.[k] != null).sort((x, y) => a.nar[x] - a.nar[y]).slice(0, 2)
+    return { ...r, mar: a.mar, dds: a.dds, energy: a.nut?.energy, low: low.map((k) => `${(q.labels[k] || k).replace(/\(.*\)/, '')} ${a.nar[k].toFixed(2)}`).join(' · ') }
+  })
+  const list = rows.filter((r) => !find || String(r.display_name).includes(find))
+  const me = q.residents?.[eid]
+  const meta = residents.find((r) => r.elderly_id === eid)
+  const sm = q.summary || {}
+  return (
+    <div className="space-y-4">
+      <Section title="영양 품질" right={
+        <div className="flex gap-1">
+          {[['common', '공통 식단'], ['personal', '개별 식단'], ['heritage', '헤리티지 비교']].map(([k, l]) => (
+            <button key={k} onClick={() => setMode(k)}
+              className={`px-3 py-1 rounded-full text-xs font-semibold ${mode === k ? 'bg-navy-600 text-white' : 'bg-white border border-navy-100 text-navy-700'}`}>{l}</button>
+          ))}
+        </div>}>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <Stat label="공통 식단 MAR" value={q.common?.avg?.mar?.toFixed(2)} sub="1인분 그대로" />
+          <Stat label="공통 식단 DDS" value={q.common?.avg?.dds} unit="/ 5" />
+          <Stat label="개별 식단 MAR (평균)" value={sm.mar?.toFixed(2)} sub={`어르신 ${sm.residents ?? 0}명`} tone="bg-emerald-50" />
+          <Stat label="개별 식단 DDS (평균)" value={sm.dds} unit="/ 5" tone="bg-emerald-50" />
+        </div>
+        <p className="mt-2 text-[11px] text-muted">{q.method}{q.coverage ? ` · 미량영양소는 레시피 원재료 중 식품 DB 값이 있는 비율 약 ${Math.round(Math.min(...Object.values(q.coverage).filter((x) => x != null)))}~${Math.round(Math.max(...Object.values(q.coverage).filter((x) => x != null)))}%로 계산 (가공식품 원재료의 비타민은 0으로 두어 실제보다 낮을 수 있음) · 고령친화식품은 미량영양소 정보 없음` : ''}</p>
+      </Section>
+
+      {mode === 'heritage' ? (
+        <HeritageCompare run={run} />
+      ) : mode === 'common' ? (
+        <Section title="공통 식단 (1인분 그대로)">
+          <QualityView block={q.common} q={q} sub={`권장량 = ${q.common?.ref_label || ''}`} />
+        </Section>
+      ) : (
+        <div className="grid md:grid-cols-[260px_1fr] gap-4">
+          <section className="surface p-3">
+            <input value={find} onChange={(e) => setFind(e.target.value)} placeholder="이름 검색" className="w-full mb-2 rounded-lg border border-navy-100 px-2 py-1 text-sm" />
+            <div className="max-h-[640px] overflow-y-auto space-y-0.5">
+              {list.map((r) => (
+                <button key={r.elderly_id} onClick={() => setEid(r.elderly_id)}
+                  className={`w-full text-left rounded-lg px-2 py-1.5 text-xs ${eid === r.elderly_id ? 'bg-navy-600 text-white' : 'hover:bg-navy-50'}`}>
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold truncate">{r.display_name}</span>
+                    <span className="ml-auto tabular-nums">MAR {r.mar.toFixed(2)} · DDS {r.dds}</span>
+                  </div>
+                  <p className={`truncate ${eid === r.elderly_id ? 'text-white/80' : 'text-muted'}`}>낮음: {r.low}</p>
+                </button>
+              ))}
+            </div>
+          </section>
+          <Section title={meta ? `${meta.display_name} — 개별 식단` : '개별 식단'}>
+            <QualityView block={me} q={q} sub={meta ? `권장량 = KDRI 2025 ${meta.sex || ''} ${meta.age ? (meta.age >= 75 ? '75세 이상' : '65~74세') : ''} · 배식량 조정·대체찬·식사형태 반영 후 제공량` : ''} />
+          </Section>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* [2026-12-02] 헤리티지(기존 요양원) 제공 식단 ↔ Care-Eat — 엑셀을 올리면 이 설계 결과와 비교 (POST /runs/{id}/heritage-compare) */
+const H_ARMS = [['A', '헤리티지 제공', 'bg-slate-400'], ['B', 'Care-Eat 공통', 'bg-sky-400'], ['C', 'Care-Eat 개별', 'bg-emerald-500']]
+const H_NUT = ['energy', 'carb', 'protein', 'fat', 'sat_fat', 'sugar', 'fiber', 'sodium', 'potassium', 'ca', 'fe', 'p', 'va', 'b1', 'b2', 'b3', 'vc']
+const armKey = (name) => String(name || '').slice(0, 1)
+
+function HeritageCompare({ run }) {
+  const [data, setData] = useState(run.result?.heritage_compare || null)
+  const [file, setFile] = useState(null)
+  const [allDays, setAllDays] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const names = Object.fromEntries((run.result?.residents || []).map((r) => [r.elderly_id, r.display_name]))
+
+  const go = async () => {
+    if (!file) return
+    setBusy(true); setErr('')
+    try {
+      const fd = new FormData()
+      fd.append('file', file); fd.append('all_days', allDays ? 'true' : 'false')
+      const r = await api.post(`/care/diet/runs/${run.id}/heritage-compare`, fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000 })
+      setData(r.data)
+    } catch (e) { setErr(errMsg(e)) } finally { setBusy(false) }
+  }
+
+  const S = data?.summary || {}
+  const byArm = Object.fromEntries(Object.entries(S).map(([k, v]) => [armKey(k), v]))
+  const test = (metric, cmp) => (data?.tests || []).find((t) => t.지표 === metric && t.비교 === cmp)
+  const pStr = (t) => (t?.['p (Wilcoxon)'] == null ? '–' : t['p (Wilcoxon)'] < 0.001 ? '<0.001' : Number(t['p (Wilcoxon)']).toFixed(3))
+  const lab = data?.labels || {}
+  const narKeys = [...(data?.mar_keys || []), ...(data?.nar_extra || [])]
+  const v = (a, k) => byArm[a]?.[k]?.mean
+  const sd = (a, k) => byArm[a]?.[k]?.sd
+
+  return (
+    <div className="space-y-4">
+      <Section title="헤리티지 제공 식단과 비교" right={data && <span className="text-[11px] text-muted">{data.file} · {String(data.created_at || '').slice(0, 16)}</span>}>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <input type="file" accept=".xlsx,.xls" onChange={(e) => setFile(e.target.files?.[0] || null)} className="text-xs" />
+          <label className="flex items-center gap-1 text-xs text-navy-800">
+            <input type="checkbox" checked={allDays} onChange={(e) => setAllDays(e.target.checked)} /> Care-Eat 28일 평균 (끄면 헤리티지 일수만큼 무작위)
+          </label>
+          <button onClick={go} disabled={!file || busy}
+            className="px-3 py-1.5 rounded-full text-xs font-semibold bg-navy-600 text-white disabled:opacity-40">{busy ? '비교 중…' : data ? '다시 비교' : '비교하기'}</button>
+        </div>
+        <p className="mt-1 text-[11px] text-muted">엑셀 형식: 식별번호·이름·일차·끼니·구분·메뉴명·식약처 식품명·배식량_g·섭취량_g·영양성분 열. 이름은 이 요양원 어르신과 연결하는 데만 쓰고 저장하지 않습니다.</p>
+        {err && <p className="mt-2 text-xs text-rose-700">{err}</p>}
+      </Section>
+
+      {data && (
+        <>
+          <Section title="요약">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {[['MAR', 'MAR', 2], ['DDS', 'DDS (/5)', 2], ['energy', '열량 kcal/일', 0], ['sodium', '나트륨 mg/일', 0]].map(([k, l, d]) => {
+                const t = test(k, 'C − A')
+                return (
+                  <div key={k} className="rounded-2xl bg-navy-50/70 px-4 py-3">
+                    <p className="text-[11px] text-muted">{l}</p>
+                    <p className="mt-1 text-sm tabular-nums text-navy-900">
+                      <span className="text-slate-500">헤리티지 {v('A', k) == null ? '–' : Number(v('A', k)).toFixed(d)}</span>
+                      <span className="mx-1 text-muted">→</span>
+                      <b className="text-lg text-emerald-700">{v('C', k) == null ? '–' : Number(v('C', k)).toFixed(d)}</b>
+                    </p>
+                    <p className="text-[11px] text-muted">Care-Eat 개별 · p {pStr(t)}</p>
+                  </div>
+                )
+              })}
+            </div>
+            <p className="mt-2 text-[11px] text-muted">
+              연결 {data.linked}명{data.unlinked?.length ? ` · 연결 안 됨 ${data.unlinked.length}명 (${data.unlinked.slice(0, 8).join(', ')}${data.unlinked.length > 8 ? '…' : ''})` : ''}
+              {' · '}헤리티지 {data.heritage_days}일 · Care-Eat {Array.isArray(data.careeat_days) ? `${data.careeat_days.join(', ')}일차` : data.careeat_days}
+              {' · '}검정: 어르신 단위 짝지은 Wilcoxon
+            </p>
+          </Section>
+
+          <Section title="NAR 비교 (영양소별 적정도 · 어르신 평균)" right={
+            <div className="flex gap-3 text-[11px] text-muted">{H_ARMS.map(([a, l, c]) => <span key={a}><span className={`inline-block w-2.5 h-2.5 rounded-sm mr-1 ${c}`} />{l}</span>)}</div>}>
+            <div className="space-y-2">
+              {narKeys.map((k) => {
+                const t = test(`NAR_${k}`, 'C − A')
+                return (
+                  <div key={k} className="grid grid-cols-[110px_1fr_70px] items-center gap-2 text-xs">
+                    <span className="truncate text-navy-800">{(lab[k] || k).replace(/\(.*\)/, '')}{(data.nar_extra || []).includes(k) ? ' *' : ''}</span>
+                    <div className="space-y-0.5">
+                      {H_ARMS.map(([a, , c]) => {
+                        const x = v(a, `NAR_${k}`)
+                        return (
+                          <div key={a} className="flex items-center gap-1">
+                            <div className="h-2 flex-1 rounded-full bg-navy-50 overflow-hidden">
+                              <div className={`h-full rounded-full ${c}`} style={{ width: `${Math.min(100, (x || 0) * 100)}%` }} />
+                            </div>
+                            <span className="w-9 text-right tabular-nums text-[10px]">{x == null ? '–' : x.toFixed(2)}</span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                    <span className="text-right text-[10px] text-muted">C−A p {pStr(t)}</span>
+                  </div>
+                )
+              })}
+            </div>
+            <p className="mt-2 text-[11px] text-muted">* 참고 영양소 (MAR 에는 넣지 않음) · NAR = 하루 제공량 ÷ KDRI 2025 권장섭취량 (1 상한)</p>
+          </Section>
+
+          <Section title="전체 영양성분 (하루 평균 ± SD)">
+            <Table minW={720} rowKey={(r) => r.k} rows={H_NUT.map((k) => ({ k }))} cols={[
+              { key: 'k', label: '영양성분', render: (r) => lab[r.k] || r.k },
+              ...H_ARMS.map(([a, l]) => ({ key: a, label: l, right: true,
+                render: (r) => (v(a, r.k) == null ? '–' : `${fmtQ(v(a, r.k))} ± ${fmtQ(sd(a, r.k))}`) })),
+              { key: 'd', label: 'C − A (중앙값)', right: true, render: (r) => { const t = test(r.k, 'C − A'); return t ? fmtQ(t['차이 중앙값']) : '–' } },
+              { key: 'p', label: 'p', right: true, render: (r) => pStr(test(r.k, 'C − A')) },
+            ]} />
+          </Section>
+
+          <Section title="DDS 와 어르신별 비교">
+            <div className="grid grid-cols-3 gap-3 mb-3">
+              {H_ARMS.map(([a, l, c]) => (
+                <div key={a} className="rounded-xl bg-navy-50/60 px-3 py-2">
+                  <p className="text-[11px] text-muted">{l} DDS</p>
+                  <div className="mt-1 h-2.5 rounded-full bg-white overflow-hidden"><div className={`h-full ${c}`} style={{ width: `${((v(a, 'DDS') || 0) / 5) * 100}%` }} /></div>
+                  <p className="mt-1 text-sm font-bold tabular-nums">{v(a, 'DDS') == null ? '–' : v(a, 'DDS').toFixed(2)} <span className="text-[11px] font-normal text-muted">/ 5</span></p>
+                </div>
+              ))}
+            </div>
+            <Table minW={720} rowKey={(r) => r.hid} rows={data.residents || []} cols={[
+              { key: 'hid', label: '식별번호' },
+              { key: 'nm', label: '어르신', render: (r) => names[r.elderly_id] || '–' },
+              { key: 'ma', label: 'MAR 헤리티지', right: true, render: (r) => r.A?.MAR?.toFixed(2) ?? '–' },
+              { key: 'mc', label: 'MAR 개별', right: true, render: (r) => r.C?.MAR?.toFixed(2) ?? '–' },
+              { key: 'da', label: 'DDS 헤리티지', right: true, render: (r) => r.A?.DDS?.toFixed(1) ?? '–' },
+              { key: 'dc', label: 'DDS 개별', right: true, render: (r) => r.C?.DDS?.toFixed(1) ?? '–' },
+              { key: 'ea', label: '열량 헤리티지', right: true, render: (r) => fmtQ(r.A?.energy) },
+              { key: 'ec', label: '열량 개별', right: true, render: (r) => fmtQ(r.C?.energy) },
+              { key: 'na', label: '나트륨 헤리티지', right: true, render: (r) => fmtQ(r.A?.sodium) },
+              { key: 'nc', label: '나트륨 개별', right: true, render: (r) => fmtQ(r.C?.sodium) },
+            ]} />
+          </Section>
+
+          <div className="rounded-xl bg-amber-50 ring-1 ring-amber-200 px-3 py-2 text-[11px] text-amber-900 space-y-0.5">
+            <p className="font-semibold">잠정 비교 — 해석 주의</p>
+            <p>{data.note}</p>
+            {data.coverage_careeat_pct && <p>Care-Eat 미량영양소 DB 비율(원재료 무게 %): {Object.entries(data.coverage_careeat_pct).map(([k, x]) => `${(lab[k] || k).replace(/\(.*\)/, '')} ${x}`).join(' · ')}</p>}
+          </div>
+        </>
+      )}
     </div>
   )
 }
