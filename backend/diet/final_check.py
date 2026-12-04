@@ -102,6 +102,14 @@ def basis_of(p) -> tuple[str, list, str]:
     dx = [str(x) for x in (getattr(p, "diseases", None) or [])]
     if any("신장" in d for d in dx) or getattr(p, "kidney_type", None):
         return "excluded", [], "신장질환 — 평가 제외"
+    try:                                                 # [12/4] 실증 프로그램 영양 기준 V2 — 끼니마다 개인 기준(반드시 지킬 기준으로 통과 판정)
+        from . import program_standards as PS
+        if PS.enabled():
+            from .program import active
+            ver = (PS.cfg() or {}).get("version") or "V2"
+            return "meal", PS.final_spec(p), f"끼니 · {active().get('label') or active().get('name')} 영양 기준 {ver}"
+    except Exception as e:
+        print(f"  [최종 검증] V2 기준 실패 → 예전 기준: {e}")
     dis = sorted({DISEASES[d] for d in dx if d in DISEASES})
     if dis:
         return "meal", meal_spec(dis), "끼니 · 식단형 식사관리식품 규격 (" + "·".join("당뇨" if d == "diabetes" else "고혈압" for d in dis) + ")"
@@ -160,9 +168,10 @@ def check(servings: dict, profiles: list, snacks: dict | None = None) -> dict:
         fails, item_cnt = [], Counter()
         for name, n in units:
             miss = _judge(spec, n)
-            if miss:
+            hard = [m for m in miss if not str(m.get("근거", "")).startswith("[권장]")]   # [12/4] 권장 기준은 표시만 (통과 판정 X)
+            if hard:
                 fails.append({"단위": name, "미충족": miss})
-                item_cnt.update(m["항목"] + " " + m["방향"] for m in miss)
+            item_cnt.update(m["항목"] + " " + m["방향"] + ("" if m in hard else " (권장)") for m in miss)
         ok = len(units) - len(fails)
         g["단위"] += len(units); g["통과"] += ok; g["항목"].update(item_cnt)
         res_out[p.name] = {"basis": kind, "label": label, "units": len(units), "pass": ok,

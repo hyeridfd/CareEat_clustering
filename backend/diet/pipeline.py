@@ -163,6 +163,11 @@ def build_profiles(residents: list, assessments: dict, settings: dict, ehr: dict
         from .agents import build_context
         e_ = (ehr or {}).get(eid) or {}
         p.context = build_context(r, f, rice, side, e_.get("medications"), e_.get("allergies"))
+        try:                                             # [12/4] 프로그램 유형(과천 A/B/C · 블루푸드 C1~C3) → 영양 기준 V2 의 유형별 기준
+            from . import program as _pg
+            p.context["_program_group"] = _pg.resident_type(p)["group"]
+        except Exception:
+            pass
         profiles.append(p)
         meta[eid] = {"display_name": name, "type": p.disease_type_label + ("·치매" if dementia else ""),
                      "texture": f"{rice}/{side}", "diseases": diseases, "dementia": dementia, "htn_by_bp": htn_by_bp,

@@ -80,6 +80,14 @@ class BaseStandard:
     def _apply_program(self):
         """[2026-12-03] 실증 프로그램 공통 식단 기준 — diabetes: 식약처 당뇨 식단형 식사관리식품 규격(끼니)과 비교해 더 엄격한 값
         (과천시 실증: 공통 식단 = 당뇨식, 당뇨 어르신은 대체찬 없이 공통 식단 그대로)"""
+        try:                                             # [12/4] 영양 기준 V2 표가 있으면 공통 식단도 그 표로
+            from . import program_standards as PS
+            note = PS.apply_common(self)
+            if note:
+                self.program_note = note
+                return
+        except Exception as e:
+            print(f"  [V2 공통 기준] 적용 실패 → 예전 기준: {e}")
         try:
             from . import program
             mode = program.active().get("base_standard")
@@ -111,5 +119,5 @@ class BaseStandard:
     def summary(self) -> str:
         return (f"[기본 일반식 기준] 끼니 열량 {self.energy_min}~{self.energy_max} | 단백질 ≥{self.protein_min}g | "
                 f"지방 {self.fat_min}~{self.fat_max}g | 포화지방 ≤{self.sat_fat_max}g | 당류 ≤{self.sugar_max}g | "
-                f"나트륨 ≤{self.sodium_max}mg | 식이섬유 ≥{self.fiber_min}g | 칼륨 "
+                f"나트륨 ≤{self.sodium_max}mg | 식이섬유 " + (f"≥{self.fiber_min}g" if self.fiber_min else "제약 없음") + " | 탄수화물 " + (f"{self.carb_min}~{self.carb_max}g" if getattr(self, "carb_min", None) else "-") + " | 칼륨 "
                 + (f"≥{self.potassium_min}mg" if self.potassium_min else "제약 없음(모니터링)"))

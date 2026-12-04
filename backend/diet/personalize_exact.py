@@ -181,6 +181,9 @@ def criteria(p, n: dict) -> tuple[dict, bool]:
         lo = getattr(c, f"{k}_min", None)
         if lo:
             res[ko] = n[k] >= lo * (1 - TOL)
+        hi = getattr(c, f"{k}_max", None) if k != "fat" else None      # [12/4] V2 ±10% 상한
+        if hi:
+            res[ko] = res.get(ko, True) and n[k] <= hi * (1 + TOL)
     if c.carb_min or c.carb_max:
         res["탄수화물"] = (n["carb"] >= (c.carb_min or 0) * (1 - TOL)) and (n["carb"] <= (c.carb_max or 1e9) * (1 + TOL))
     return res, hard
@@ -224,7 +227,7 @@ def _f1_vec(p, N, brain_ok):
         t = getattr(c, f"{q}_min", None)
         if t:
             f += W_NUT * np.maximum(0, t - N[:, K[q]]) / t
-    for q in SV.SOFT_MAX:
+    for q in tuple(SV.SOFT_MAX) + ("fiber", "potassium"):     # [12/4] V2 식이섬유·칼륨 ±10% 상한 (권장 기준)
         t = getattr(c, f"{q}_max", None)
         if t:
             f += W_NUT * np.maximum(0, N[:, K[q]] - t) / t
@@ -242,8 +245,18 @@ def _lexi_pick(recs, a, b, eps2):
     return min((r for r in recs if r[a] <= lim), key=lambda r: r[b])
 
 
+def _levels() -> list:
+    """[12/4] 배식 단계 — 프로그램 설정 portion_levels 가 있으면 그 값 (블루푸드 V2: 0.5~1.5배, 0.25 단위)"""
+    try:
+        from .program import active
+        pl = active().get("portion_levels")
+        return [float(x) for x in pl] if pl else LEVELS
+    except Exception:
+        return LEVELS
+
+
 def _base_entry(m, s, p0, na_mean):
-    lv = [1.0] if m.get("is_product") else [l for l in LEVELS if l >= SV.SLOT_BOUNDS[s][0] - 1e-9]
+    lv = [1.0] if m.get("is_product") else [l for l in _levels() if l >= SV.SLOT_BOUNDS[s][0] - 1e-9]
     nut = np.array([[v(m.get(k)) * l for k in KEYS] for l in lv])
     w = (v(m.get("sodium")) / na_mean) if na_mean > 0 and not m.get("is_product") else 1.0
     dev = np.array([0.0 if m.get("is_product") else SV.SPREAD * w * ((l - p0) / p0) ** 2 for l in lv])

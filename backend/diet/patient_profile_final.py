@@ -43,6 +43,8 @@ class NutritionConstraint:
     sodium_max:    Optional[float] = None
     potassium_min: Optional[float] = None
     fiber_min:     Optional[float] = None
+    fiber_max:     Optional[float] = None   # [2026-12-04] V2: 충분섭취량 ±10% 범위
+    potassium_max: Optional[float] = None   # [2026-12-04] V2: 충분섭취량(3,500÷3) ±10% 범위
     carb_min:      Optional[float] = None   # [2026-11-10] 배식률 최적화 목표 범위 (KDRI 2025 50~65%E)
     carb_max:      Optional[float] = None
 

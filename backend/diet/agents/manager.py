@@ -24,6 +24,7 @@ FIELDS = {("energy", "min"): "energy_min", ("energy", "max"): "energy_max", ("su
           ("protein", "min"): "protein_min", ("protein", "max"): "protein_max", ("fat", "min"): "fat_min",
           ("fat", "max"): "fat_max", ("sat_fat", "max"): "sat_fat_max", ("sodium", "max"): "sodium_max",
           ("potassium", "min"): "potassium_min", ("fiber", "min"): "fiber_min",
+          ("potassium", "max"): "potassium_max", ("fiber", "max"): "fiber_max",
           ("carb", "min"): "carb_min", ("carb", "max"): "carb_max"}
 DISEASE_AGENTS = {"diabetes", "hypertension"}      # 식단형 규격·학회 지침 기준을 내는 영역
 
@@ -112,9 +113,13 @@ def kdri_specs(age: int) -> list:
     return out
 
 
-def synthesize(assessments: list, age: int) -> dict:
+def synthesize(assessments: list, age: int, ctx: dict | None = None) -> dict:
     """에이전트 결과 → 개인 영양 기준(출처 포함) · 피할 식재료 · 우선순위 문제 목록
     [2026-11-10] 영양 기준 = KDRI 공통 + 질환별(식단형 식사관리식품 규격 · 학회 진료지침) → 영양소마다 가장 엄격한 값"""
+    if ctx is not None:                              # [12/4] 실증 프로그램에 영양 기준 V2 표가 있으면 그 표로 종합
+        from .. import program_standards as PS
+        if PS.enabled():
+            return PS.synthesize(assessments, ctx)
     body = next(a for a in assessments if a.agent == "body")
     agent_specs = [s for a in assessments if a.active for s in a.constraints]
     # [2026-11-10] 개인화 기준: 질환(식단형 규격·학회 지침)이 정한 영양소는 그 값들만, 나머지는 KDRI.
@@ -212,7 +217,7 @@ def assess_residents(contexts: dict, max_workers: int = 8, judge=None) -> dict:
                     except Exception as e:                    # 한 에이전트 오류가 전체를 멈추지 않게
                         a = ag._a(active=False, summary=f"평가 오류: {e}")
                 res.append(a)
-            out[eid] = {"agents": res, "synth": synthesize(res, ctx.get("age") or 80)}
+            out[eid] = {"agents": res, "synth": synthesize(res, ctx.get("age") or 80, ctx)}
     return out
 
 

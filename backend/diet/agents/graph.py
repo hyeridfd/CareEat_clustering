@@ -114,7 +114,7 @@ def _ordered(state) -> list:
 
 # ─────────────────────────── 종합 · 정제 ───────────────────────────
 def synthesize_node(state: ResidentState) -> dict:
-    syn = synthesize(_ordered(state), (state.get("ctx") or {}).get("age") or 80)
+    syn = synthesize(_ordered(state), (state.get("ctx") or {}).get("age") or 80, state.get("ctx") or {})
     return {"synth": syn, "stage1": json.loads(json.dumps(syn, default=str))}
 
 
