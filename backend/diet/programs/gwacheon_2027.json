@@ -75,7 +75,8 @@
     "kcal_per_kg": 30,
     "underweight_bmi": 18.5,
     "underweight_kcal_per_kg": null,
-    "note": "개인 끼니 목표 = 체중(BMI 25 이상은 조정체중) × kcal_per_kg ÷ 3 · 질환(당뇨·고혈압)은 식약처 500~800 kcal 안 · 허용 ±10% · 체중 없으면 BMI 점수로 KDRI 범위 안. 저체중 계수는 연구팀 확정 후 underweight_kcal_per_kg 에 (예: 32~35)"
+    "note": "개인 끼니 목표 = 체중(BMI 25 이상은 조정체중) × kcal_per_kg − 간식 하루 열량(snacks_within_daily: 간식은 하루 열량 안에 포함) ÷ 3 · 질환(당뇨·고혈압)은 식약처 500~800 kcal 안 · 허용 ±10% · 체중 없으면 BMI 점수로 KDRI 범위 안. 저체중 계수는 연구팀 확정 후 underweight_kcal_per_kg 에 (예: 32~35)",
+    "snacks_within_daily": true
   },
   "test_homes": [
     "헤리티지",
