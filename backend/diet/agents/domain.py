@@ -153,9 +153,33 @@ class BodyAgent(DomainAgent):
         w0, h0 = c.get("weight_kg"), c.get("height_cm")
         if w0:
             wt0 = adjusted_weight(w0, h0, bmi, female)
-            e = round(C("body.energy_per_kg")["value"] * wt0 / 3, 0)
+            kpk = C("body.energy_per_kg")["value"]
+            why = ""
+            try:                                         # [12/3] 실증 프로그램 열량 계수 (저체중 등) — 설정에 값이 있을 때만
+                from ..program import active as _prog
+                ec = _prog().get("energy") or {}
+                if ec.get("kcal_per_kg"):
+                    kpk = ec["kcal_per_kg"]
+                if bmi is not None and ec.get("underweight_kcal_per_kg") and bmi < (ec.get("underweight_bmi") or 18.5):
+                    kpk, why = ec["underweight_kcal_per_kg"], f" (저체중 BMI {bmi} < {ec.get('underweight_bmi') or 18.5})"
+            except Exception:
+                pass
+            snack = 0.0
+            try:                                         # [12/3] 간식이 있는 프로그램: 하루 열량에 간식 포함 → 끼니 몫에서 뺀다
+                from ..program import active as _prog
+                if (_prog().get("energy") or {}).get("snacks_within_daily", True):
+                    from ..snacks import daily_kcal
+                    snack = daily_kcal()
+            except Exception:
+                snack = 0.0
+            day = kpk * wt0
+            e = round((day - snack) / 3, 0)
             a.outputs["energy_by_weight"] = e
             a.outputs["energy_weight_used"] = wt0
+            a.outputs["energy_snack_day"] = snack
+            a.outputs["energy_basis"] = (f"체중 {w0:g} kg" + (f" (조정체중 {wt0:g} kg, BMI {bmi})" if abs(wt0 - w0) > 0.05 else "")
+                                         + f" × {kpk:g} kcal/kg{why} = 하루 {day:.0f} kcal"
+                                         + (f" − 간식 {snack:.0f} kcal" if snack else "") + f" ÷ 3끼 = 끼니 {e:.0f} kcal")
         a.outputs["target_energy"] = e
         w = c.get("weight_kg")
         if bmi is not None and bmi < T("bmi_underweight"):

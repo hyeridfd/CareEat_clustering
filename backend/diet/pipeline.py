@@ -247,6 +247,7 @@ def _finish_agents(profiles: list, res: dict, refs: dict) -> dict:
         if USE_AGENT_CONSTRAINTS:
             p.constraint = new
             p.target_energy = syn["target_energy"]
+            p.energy_basis = syn.get("energy_basis")
         p.avoid = [a for a in syn["avoid"] if a.get("hard")]
         p.priorities = syn["priorities"]
         p.priority_weights = priority_weights(syn["priorities"])
@@ -267,6 +268,7 @@ def _sync_meta(profiles, meta):
         if p.name in meta:
             meta[p.name]["target_energy"] = p.target_energy
             meta[p.name]["sodium_max"] = p.constraint.sodium_max
+            meta[p.name]["energy_basis"] = getattr(p, "energy_basis", None)      # [12/3] 열량 계산 근거 (화면 표시)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -802,6 +804,15 @@ def ps_substitute(ps: dict, progress=None) -> dict:
     return {**ps, "sub": sub, "personal": personal, "sub_products": sub_products}
 
 
+def _program_info() -> dict:
+    """[2026-12-03] 이 설계에 쓴 실증 프로그램 설정 (이름·버전·설정 해시) + 공통 식단 기준 메모"""
+    from . import program
+    from .base_standard import BaseStandard
+    out = program.info()
+    out["base_standard_note"] = BaseStandard().program_note
+    return out
+
+
 def ps_personalize(ps: dict, progress=None) -> dict:
     """[2026-12-01] 개인화(대체찬 + 배식량) — 기본은 정확해(personalize_exact, M3)
     DIET_PERSONALIZE=heuristic 이거나 정확해가 실패하면 기존 방식(대체찬 탐욕 → 배식량 국소탐색)"""
@@ -847,6 +858,8 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
 
     # ── 개인 배식표 (어르신별) ──
     by_res = defaultdict(list)
+    from . import program as _prog
+    prof_by = {p.name: p for p in profiles}
     order = {"아침": 0, "점심": 1, "저녁": 2}
     rec_idx = {(r["일차"], r["끼니"]): r for r in records}
     for k, v in serving.items():
@@ -854,7 +867,14 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
         base = rec_idx.get((day, meal), {})
         ch = personal.get(k, {})
         menus = {s: ch.get(s, base.get(s)) for s, _ in SLOT_CATS}
-        by_res[eid].append({"일차": day, "끼니": meal, "메뉴": menus,
+        # [12/3] 물성 표기: 메뉴명 뒤 식사형태 (밥: _죽·_갈죽 / 주찬·부찬·김치: _다진찬·_갈찬) — 제품(고령친화식품)은 그대로
+        _p = prof_by.get(eid)
+        shown = {s: (f"{nm}{_prog.texture_suffix(_p, s)}" if (nm and _p is not None and not str(nm).startswith("-(")
+                                                         and not (ps["sub_products"].get(nm) or {}).get("is_product")
+                                                         and not str(nm).endswith(_prog.texture_suffix(_p, s) or "\0")
+                                                         and not (s == "밥" and re.search(r"(죽|미음)", str(nm)))) else nm)
+                 for s, nm in menus.items()}
+        by_res[eid].append({"일차": day, "끼니": meal, "메뉴": menus, "메뉴표기": shown,
                             "대체": [s for s in ch if s not in ("밥", "김치") or (ps["sub_products"].get(ch[s]) or {}).get("is_product")],
                             "식사형태변경": [s for s in ch if s in ("밥", "김치") and not (ps["sub_products"].get(ch[s]) or {}).get("is_product")],
                             **{x: v.get(x) for x in ("밥", "국", "주찬", "부찬1", "부찬2", "김치", "ratio", "예상열량", "예상단백질",
@@ -879,8 +899,20 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
             tot[k2] += v2
 
     # ── [2026-12-01] 최종 검증: 당뇨·고혈압 = 끼니마다 식단형 식사관리식품 규격 · 그 외 = 하루 KDRI 2025 · 신장질환 제외 ──
+    # ── [2026-12-03] 질환 간식 (실증 프로그램 설정 snacks.per_day) — 하루 영양에 포함 ──
+    snacks = None
+    try:
+        from . import snacks as SN
+        snacks = SN.plan(records, profiles, pool, _prog.active().get("snacks") or {})
+        if snacks:
+            n_ = sum(1 for rows in snacks["by_resident"].values() for x in rows if x.get("menu"))
+            print(f"  [간식] 하루 {len(snacks['times'])}회 · {n_}건 · 묶음 {len(snacks['groups'])}개")
+    except Exception as e:
+        print(f"[간식] 계획 실패: {type(e).__name__}: {e}")
+        snacks = None
+
     from .final_check import check as final_check
-    final = final_check(dict(by_res), profiles)
+    final = final_check(dict(by_res), profiles, snacks=snacks)
 
     # ── [2026-12-01] 영양 품질: 전체 영양성분 · NAR/MAR · DDS (공통 식단 1인분 · 어르신별 개별 식단) ──
     quality = None
@@ -889,7 +921,7 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
         pidx_q = {(c, m["menu_name"]): m for c, ms in pool.items() for m in ms}
         sp_q = ps.get("sub_products") or {}
         resolve = lambda s, nm: pidx_q.get(({"부찬1": "부찬", "부찬2": "부찬"}.get(s, s), nm)) or sp_q.get(nm)
-        quality = assess_design(records, pool, dict(by_res), profiles, meta, resolve)
+        quality = assess_design(records, pool, dict(by_res), profiles, meta, resolve, snacks=snacks)
     except Exception as e:                                  # 품질 계산 실패가 설계 결과를 막지 않게
         print(f"[영양 품질] 계산 실패: {type(e).__name__}: {e}")
 
@@ -939,7 +971,10 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
     residents = []
     for p in profiles:
         m = meta[p.name]
-        residents.append({"elderly_id": p.name, **m, "substitutions": sub_by_res[p.name]["건수"],
+        from . import program as _prog
+        _t = _prog.resident_type(p)
+        residents.append({"elderly_id": p.name, **m, "program_type": _t["label"], "program_group": _t["group"],
+                          "substitutions": sub_by_res[p.name]["건수"],
                           "reasons": dict(sub_by_res[p.name]["사유"]), "serving": per_res.get(p.name, {}),
                           "final_check": {k: v for k, v in (final["residents"].get(p.name) or {}).items() if k != "fails"},
                           "sub_limits": sub_limits.get(p.name)})
@@ -958,6 +993,8 @@ def ps_assemble(ps: dict, meta: dict, progress=None, inventory=None) -> dict:
         "residents": residents, "servings": dict(by_res),
         "serving_summary": dict(tot), "substitution_reasons": dict(reason_tot),
         "final_check": final,
+        "program": _program_info(),
+        "snacks": __import__("diet.snacks", fromlist=["strip"]).strip(snacks) if snacks else None,
         "personalizer": ps.get("personalizer") or {"method": "heuristic"},
         "nutrition_quality": quality,
     }

@@ -79,6 +79,13 @@ def day_spec(p) -> list:
     te = getattr(p, "target_energy", None)
     if te:
         e_day, e_src = te * 3, f"개인 목표 열량 {te:.0f} kcal/끼 × 3 (ESPEN 30 kcal/kg)"
+        try:                                             # [12/3] 간식이 있는 프로그램: 하루 = 끼니 × 3 + 간식
+            from .snacks import daily_kcal
+            sk = daily_kcal()
+            if sk:
+                e_day, e_src = e_day + sk, e_src + f" + 간식 {sk:.0f} kcal"
+        except Exception:
+            pass
     else:
         e_day, e_src = t["energy"], src + " 에너지필요추정량"
     spec = [("energy", "min", e_day * 0.9, "abs", e_src + " −10%"),
@@ -120,7 +127,7 @@ def _judge(spec: list, n: dict) -> list:
     return miss
 
 
-def check(servings: dict, profiles: list) -> dict:
+def check(servings: dict, profiles: list, snacks: dict | None = None) -> dict:
     """servings = {elderly_id: [개인 배식표 행]} (ps_assemble 의 by_res) → 최종 검증 결과"""
     dn = lambda d: int(re.sub(r"\D", "", str(d)) or 0)
     res_out, groups = {}, defaultdict(lambda: {"어르신": 0, "단위": 0, "통과": 0, "항목": Counter()})
@@ -133,6 +140,8 @@ def check(servings: dict, profiles: list) -> dict:
             res_out[p.name] = {"basis": kind, "label": label}
             continue
         units = []                                       # (단위 이름, 영양 합)
+        from .snacks import day_totals
+        snack_day = day_totals(snacks, p.name)
         if kind == "meal":
             for x in rows:
                 units.append((f"{x['일차']} {x['끼니']}", {k: x.get(c) or 0 for k, c in COL.items()}))
@@ -143,7 +152,11 @@ def check(servings: dict, profiles: list) -> dict:
             for d in sorted(by_day, key=dn):
                 if len(by_day[d]) < 3:
                     continue
-                units.append((str(d), {k: sum((x.get(c) or 0) for x in by_day[d]) for k, c in COL.items()}))
+                tot = {k: sum((x.get(c) or 0) for x in by_day[d]) for k, c in COL.items()}
+                for k, val in (snack_day.get(d) or {}).items():          # [12/3] 간식 포함 (하루 판정만)
+                    if k in tot:
+                        tot[k] += val
+                units.append((str(d), tot))
         fails, item_cnt = [], Counter()
         for name, n in units:
             miss = _judge(spec, n)

@@ -81,7 +81,8 @@ def product_prices(price_scale: float = 1.0, imputed_scale: float = 1.0, pack_as
     민감도 분석(sensitivity_compare.py): price_scale = 모든 제품 가격 배수 · imputed_scale = 추정 가격만 배수 ·
     pack_assume = 내용량을 몰라 포장 인분을 가정한 제품(pack_estimated)의 포장 인분"""
     from statistics import median
-    rows = json.load(open(os.path.join(BACKEND, "diet", "data", "products.json"), encoding="utf-8"))
+    from . import program
+    rows = json.load(open(program.products_path(), encoding="utf-8"))       # [12/3] 실증 프로그램별 제품 표
     out, per_serv = {}, {}
     for x in rows:
         serv = int(x.get("servings_per_pack") or 0) or (round(v(x.get("pack_g")) / v(x.get("grams"))) if v(x.get("grams")) and v(x.get("pack_g")) else PACK_DEFAULT)
@@ -112,12 +113,27 @@ class Ctx:
         self.patients = ps["profiles"]
         self.idx = {(c, m["menu_name"]): m for c, ms in self.pool.items() for m in ms}
         self.mf_over, self.mf_items = ps["mf"]["overrides"], ps["mf"]["items"]
-        self.products = SA.load_products()
+        from . import program
+        self.products = SA.load_products(program.products_path())
         self.prices = product_prices()
         en = [p.target_energy for p in self.patients if getattr(p, "target_energy", None)]
         fac = sum(en) / len(en) if en else 700
         self.p0 = {p.name: max(SV._calc_ratio(p, fac), 1e-3) for p in self.patients}
-        self.target = {p.name: SA.is_target(p) for p in self.patients}
+        self.target = {p.name: program.is_sub_person(p) for p in self.patients}      # 대체찬을 받는 어르신(끼니 무관)
+        self.ptype = {p.name: program.resident_type(p) for p in self.patients}
+
+    def extra_ok(self, p, meal) -> bool:
+        """남는 인분(개봉 포장)을 받을 수 있나 — 기존 정책은 누구나, 실증 프로그램은 그 끼니에 대체찬을 받는 유형만
+        (예: 과천 당뇨(A)는 대체찬 없음 → 남는 인분도 주지 않음). 안전 교체는 따로 항상 허용"""
+        from . import program
+        if not isinstance(program.active().get("substitution"), dict):
+            return True
+        return program.is_sub_meal(p, meal)
+
+    def is_sub(self, p, meal) -> bool:
+        """[12/3] 이 끼니에 의무 대체찬 1개 — 실증 프로그램 설정(유형별 끼니) · 기본 = 당뇨·고혈압·치매 끼니마다"""
+        from . import program
+        return program.is_sub_meal(p, meal)
 
     def base_items(self, p, r) -> dict:
         over = self.mf_over.get(f"{p.name}||{r['일차']}||{r['끼니']}", {})
@@ -235,7 +251,7 @@ def _base_entry(m, s, p0, na_mean):
     return (lv, nut, np.array([v(m.get("cost")) * l for l in lv]), dev, br, m)
 
 
-def resident_options(ctx, p, r, k_max, opener_slots, allow_slots, last_used, eps1, forced=False):
+def resident_options(ctx, p, r, k_max, opener_slots, allow_slots, last_used, eps1, forced=False, extra_ok=True):
     """어르신 1명 · 끼니 1개 → [record]  record = {F1, F2, F3, use: {제품: 개봉가능?}, pick: {칸: (종류, 단계, 메뉴, 제품명)}}"""
     items = ctx.base_items(p, r)
     day = SA._day_no(r["일차"])
@@ -270,7 +286,8 @@ def resident_options(ctx, p, r, k_max, opener_slots, allow_slots, last_used, eps
             gap = SA.SAFETY_NO_REPEAT if unsafe else (SA.FORCED_NO_REPEAT_DAYS if forced else SA.NO_REPEAT_DAYS)
             if relax:
                 gap = 0
-            for prod in ctx.products.get(cat_, []):
+            from . import program as _pg
+            for prod in _pg.filter_products(p, ctx.products.get(cat_, [])):     # [12/3] 유형별 제품 기준
                 nm = prod["menu_name"]
                 if SA.safety_hits(prod, p) or (nm in last_used.get(p.name, {}) and day - last_used[p.name][nm] < gap):
                     continue
@@ -300,7 +317,7 @@ def resident_options(ctx, p, r, k_max, opener_slots, allow_slots, last_used, eps
                     if s1 != s2 and x1[0] != x2[0]:
                         patterns.append(((s1, x1), (s2, x2)))
     else:
-        if k_max >= 1:
+        if k_max >= 1 and (forced or extra_ok):         # extra_ok=False: 이 끼니엔 대체찬을 안 받는 어르신(남는 인분도 주지 않음)
             patterns += [((s, x),) for s, x in ps_]
         if not forced and k_max >= 2 and opener_slots:   # (free 정책) 개봉할 수 없는 어르신은 남는 인분 1칸만
             for i in range(len(ps_)):
@@ -358,7 +375,8 @@ def solve_meal(ctx, r, k_max, opener, last_used, order, eps1, eps2):
     a, b = order[1], order[2]
     recs = {p.name: resident_options(ctx, p, r, k_max, opener.get(p.name, set()),
                                      set(SA.REPLACEABLE) if k_max else set(), last_used, eps1,
-                                     forced=(POLICY == "target1" and k_max > 0 and ctx.target[p.name])) for p in ctx.patients}
+                                     forced=(POLICY == "target1" and k_max > 0 and ctx.is_sub(p, r["끼니"])),
+                                     extra_ok=ctx.extra_ok(p, r["끼니"])) for p in ctx.patients}
     # F1(S): 어르신별 '개봉 가능한' 패턴만 (남는 인분은 F1 단계에서 기대하지 않음 — 보수적)
     best_by_set = {}
     for pid, rs in recs.items():
@@ -480,7 +498,7 @@ def run_milp(ctx: Ctx, k_max: int, mode: str, order, eps1, eps2, time_limit=None
         for p in ctx.patients:
             items = ctx.base_items(p, r)
             unsafe = {s for s in SAFETY_SLOT_CAT if items.get(s) and SA.safety_hits(items[s], p)}
-            need = ctx.target[p.name]
+            need = ctx.is_sub(p, r["끼니"])
             if mode == "m2":                       # M1 결과로도 기준을 못 맞춘 대상 어르신만 개봉 가능
                 x = first[(p.name, r["일차"], r["끼니"])]
                 need = need and not criteria(p, nutrients(x["items"], x["levels"]))[1]
@@ -523,7 +541,7 @@ def _sub_records(ctx, plan: dict, base_std) -> tuple[list, list]:
     pat = {p.name: p for p in ctx.patients}
     for (pid, d, m), x in plan.items():
         p, r = pat[pid], rec[(d, m)]
-        target = ctx.target[pid]
+        target = ctx.is_sub(p, m)
         ratio = ctx.p0[pid]
         if x["subs"]:
             before = _items_list(ctx, p, r)
@@ -532,10 +550,10 @@ def _sub_records(ctx, plan: dict, base_std) -> tuple[list, list]:
             v1, why1 = SA._violation(after, p, base_std, ratio, {}, not target)
             reason = SA._reason_label(why0)
             if target:
-                reason = reason or "질환 맞춤 고령친화식품(끼니마다 1개)"
+                reason = reason or f"유형 맞춤 고령친화식품 ({ctx.ptype[pid]['label']})"
             else:
-                unsafe = any(SA.safety_hits(before[SLOTS.index(s)], p) for s, _ in x["subs"])
-                reason = reason if unsafe and reason else "개봉 포장 남는 인분 소진"
+                hits = sorted({h for s, _ in x["subs"] for h in SA.safety_hits(before[SLOTS.index(s)], p)})
+                reason = (reason or f"안전(피할 식재료): {'·'.join(hits)}") if hits else "개봉 포장 남는 인분 소진"
             meal_before, meal_after = SA._meal_nut(before, ratio), SA._meal_nut(after, ratio)
             for s, nm in x["subs"]:
                 prod, orig = x["items"][s], before[SLOTS.index(s)]

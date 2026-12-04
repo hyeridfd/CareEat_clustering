@@ -1,0 +1,99 @@
+{
+  "name": "gwacheon_2027",
+  "label": "과천시 실증 (영양사 O · 질환 9유형)",
+  "version": "2026-12-03",
+  "homes_match": [
+    "과천"
+  ],
+  "base_standard": "diabetes",
+  "base_standard_note": "공통 식단 = 당뇨 식단 (KDRI 일반식 기준과 식약처 당뇨 식단형 식사관리식품 규격 중 더 엄격한 값)",
+  "typing": "rule9",
+  "types": {
+    "A": {
+      "label": "A 당뇨",
+      "rule": "당뇨 진단 또는 혈당강하제·인슐린 (고혈압 동반 포함)"
+    },
+    "B": {
+      "label": "B 고혈압",
+      "rule": "고혈압 진단 또는 혈압약, 당뇨 없음"
+    },
+    "C": {
+      "label": "C 치매·정상",
+      "rule": "당뇨·고혈압 없음 (치매 유무 무관)"
+    }
+  },
+  "substitution": {
+    "A": [],
+    "B": [
+      "점심",
+      "저녁"
+    ],
+    "C": [
+      "점심",
+      "저녁"
+    ]
+  },
+  "substitution_note": "연구팀 결정 2026-12-03: 당뇨(A)는 대체 없음(공통 식단이 당뇨식), 고혈압(B)·치매·정상(C)은 점심 1회·저녁 1회. 피할 식재료(알레르기·약물) 대체는 유형과 관계없이 항상",
+  "products": "products.json",
+  "snacks": {
+    "per_day": 2,
+    "times": [
+      "오전간식",
+      "오후간식"
+    ],
+    "kcal_target": 150,
+    "kcal_range": [
+      80,
+      250
+    ],
+    "source": "pool_간식",
+    "no_repeat_days": 7,
+    "rules": {
+      "당뇨": {
+        "max_sugar": 5,
+        "max_sat_fat": 2
+      },
+      "고혈압": {
+        "max_sodium": 100,
+        "max_sat_fat": 2
+      },
+      "치매": {
+        "prefer_brain": true,
+        "max_sodium": 150,
+        "max_sat_fat": 2
+      },
+      "일반": {
+        "max_sugar": 15,
+        "max_sodium": 150,
+        "max_sat_fat": 2
+      }
+    },
+    "_note": "임시(연구팀 확인 필요) — 밥스누 간식 목록·영양표를 받으면 source 를 그 파일로. 지금은 메뉴 풀 간식 1,702개에서 질환 기준으로 고름"
+  },
+  "dietitian": true,
+  "energy": {
+    "kcal_per_kg": 30,
+    "underweight_bmi": 18.5,
+    "underweight_kcal_per_kg": null,
+    "note": "개인 끼니 목표 = 체중(BMI 25 이상은 조정체중) × kcal_per_kg ÷ 3 · 질환(당뇨·고혈압)은 식약처 500~800 kcal 안 · 허용 ±10% · 체중 없으면 BMI 점수로 KDRI 범위 안. 저체중 계수는 연구팀 확정 후 underweight_kcal_per_kg 에 (예: 32~35)"
+  },
+  "test_homes": [
+    "헤리티지",
+    "마리아"
+  ],
+  "product_rules": {
+    "_note": "임시(연구팀 확인 필요) — 제품 표에 tags 열이 생기면 태그 규칙이 작동. min_/max_ 는 제품 1회 배식량 기준",
+    "B": {
+      "potassium_boost": true,
+      "prefer_tags": [
+        "칼륨"
+      ]
+    },
+    "C": {
+      "prefer_tags": [
+        "오메가3",
+        "콜린"
+      ]
+    }
+  }
+}

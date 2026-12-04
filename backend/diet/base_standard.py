@@ -74,6 +74,40 @@ class BaseStandard:
         self.daily_fiber_min     = FIBER_DAILY_MIN
         self.daily_carb_max      = CARB_DAILY_MAX
 
+        self.program_note = None
+        self._apply_program()
+
+    def _apply_program(self):
+        """[2026-12-03] 실증 프로그램 공통 식단 기준 — diabetes: 식약처 당뇨 식단형 식사관리식품 규격(끼니)과 비교해 더 엄격한 값
+        (과천시 실증: 공통 식단 = 당뇨식, 당뇨 어르신은 대체찬 없이 공통 식단 그대로)"""
+        try:
+            from . import program
+            mode = program.active().get("base_standard")
+        except Exception:
+            return
+        if mode != "diabetes":
+            return
+        from .final_check import meal_spec
+        e_ref = ENERGY_REF / 3                                  # %E 를 g 으로 바꿀 끼니 기준 열량
+        kcal = {"sugar": 4, "carb": 4, "protein": 4, "fat": 9, "sat_fat": 9}
+        notes = []
+        for nut, bound, val, unit, sec in meal_spec(["diabetes"]):
+            v = val * e_ref / kcal[nut] if unit == "pctE" else val
+            attr = f"{nut}_{bound}"
+            cur = getattr(self, attr, None)
+            new = (max(cur, v) if cur is not None else v) if bound == "min" else (min(cur, v) if cur is not None else v)
+            if cur is None or abs(new - cur) > 1e-9:
+                setattr(self, attr, round(new, 1))
+                notes.append(f"{attr} {cur}→{round(new, 1)}")
+                daily = f"daily_{attr}"
+                if hasattr(self, daily) and nut not in ("energy",):
+                    setattr(self, daily, round(new * 3, 1))
+        if self.energy_min > self.energy_max:                  # 서로 어긋나면 당뇨 규격 범위를 따른다
+            self.energy_min, self.energy_max = 500, 800
+        self.daily_energy_min = max(self.daily_energy_min, self.energy_min * 3)
+        self.daily_energy_max = min(self.daily_energy_max, self.energy_max * 3)
+        self.program_note = "공통 식단 = 당뇨식 (일반식 KDRI + 식약처 당뇨 규격 중 엄격한 값): " + ", ".join(notes)
+
     def summary(self) -> str:
         return (f"[기본 일반식 기준] 끼니 열량 {self.energy_min}~{self.energy_max} | 단백질 ≥{self.protein_min}g | "
                 f"지방 {self.fat_min}~{self.fat_max}g | 포화지방 ≤{self.sat_fat_max}g | 당류 ≤{self.sugar_max}g | "

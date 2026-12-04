@@ -1,0 +1,23 @@
+{
+  "name": "default",
+  "label": "기본 (프로그램 미지정)",
+  "version": "2026-12-01",
+  "homes_match": [],
+  "base_standard": "kdri",
+  "typing": "disease_target",
+  "types": {},
+  "substitution": "every_meal_for_targets",
+  "substitution_note": "기존 정책: 당뇨·고혈압·치매 어르신은 끼니마다 1개 (논문 비교 실험 M3 와 같은 설정)",
+  "products": "products.json",
+  "snacks": {
+    "per_day": 0,
+    "items": []
+  },
+  "dietitian": true,
+  "energy": {
+    "kcal_per_kg": 30,
+    "underweight_bmi": 18.5,
+    "underweight_kcal_per_kg": null,
+    "note": "개인 끼니 목표 = 체중(BMI 25 이상은 조정체중) × kcal_per_kg ÷ 3 · 질환(당뇨·고혈압)은 식약처 500~800 kcal 안 · 허용 ±10% · 체중 없으면 BMI 점수로 KDRI 범위 안. 저체중 계수는 연구팀 확정 후 underweight_kcal_per_kg 에 (예: 32~35)"
+  }
+}

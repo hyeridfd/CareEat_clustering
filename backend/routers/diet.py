@@ -24,6 +24,8 @@ from dependencies import get_supabase, require_staff, get_kst_now
 
 router = APIRouter()
 STALE_MIN = 30          # 이 시간 넘게 '실행 중'이면 멈춘 것으로 보고 새 실행 허용
+LOST_MIN = 15           # [12/3] 이 서버에서 돌고 있지 않은 '실행 중' 설계가 이 시간 넘게 소식이 없으면 끊긴 것으로 표시
+ACTIVE = set()          # [12/3] 이 서버 프로세스에서 실제로 돌고 있는 설계 id
 
 
 def _jsonable(x):
@@ -139,16 +141,31 @@ def _facility_plan(sb, home):
 
 
 def _job(run_id, home, preset, seed, menu=None, selector="llm", reviewer="llm", refiner="llm", agent_mode="rule",
-         facility_plan=None, budget_per_meal=None):
+         facility_plan=None, budget_per_meal=None, program_name=None, test_homes=False):
     from diet import pipeline as P
+    from diet import program
     sb = get_supabase()
+    ACTIVE.add(run_id)
     try:
         _check_cancel(sb, run_id, {"checked": 0})
         sb.table("diet_runs").update({"status": "running", "progress": "데이터 불러오는 중",
                                       "updated_at": get_kst_now()}).eq("id", run_id).execute()
+        say = _progress_writer(sb, run_id)
+        if program_name is None:                           # 수정본·후보 재계산: 원래 설계의 프로그램·테스트 대상 그대로
+            _pp = (_one(sb.table("diet_runs").select("params").eq("id", run_id).execute()).get("params") or {})
+            program_name, test_homes = _pp.get("program"), bool(_pp.get("test_homes", test_homes))
+        prog = program_name or program.for_home(sb, home)   # [12/3] 실증 프로그램 (과천 / 블루푸드 / 기본)
         residents, assess, settings, inv, pref = _load_inputs(sb, home)
         ehr = _load_ehr(sb, home)
-        say = _progress_writer(sb, run_id)
+        if test_homes:                                     # [12/3] 테스트: 여러 시설 어르신 합치기 (식단가·재고·선호는 이 요양원 것)
+            for h in _test_home_ids(sb, prog, home):
+                r2, a2, s2, _, _ = _load_inputs(sb, h)
+                residents += r2; assess.update(a2); settings.update(s2)
+                for k, v in _load_ehr(sb, h).items():
+                    ehr.setdefault(k, {}).update(v)
+        _pctx = program.use(prog)
+        _pctx.__enter__()
+        say(f"실증 프로그램: {program.active().get('label')}" + (f" · 테스트 어르신 {len(residents)}명" if test_homes else ""))
         if menu is None:
             out = P.run_design(residents, assess, settings, inv, pref, preset=preset, seed=seed, progress=say, ehr=ehr,
                                selector=selector, reviewer=reviewer, refiner=refiner, agent_mode=agent_mode,
@@ -165,6 +182,8 @@ def _job(run_id, home, preset, seed, menu=None, selector="llm", reviewer="llm", 
             out = P.redo_personalization(menu, residents, assess, settings, inv, pref, progress=say, ehr=ehr,
                                          refiner=refiner, prev_assessments=prev_assess, agent_mode=agent_mode,
                                          budget_per_meal=budget_per_meal)
+        _pctx.__exit__(None, None, None)
+        _pctx = None
         sb.table("diet_runs").update({"progress": "결과 저장 중", "updated_at": get_kst_now()}).eq("id", run_id).execute()
         _check_cancel(sb, run_id, {"checked": 0})
         _save_result(sb, run_id, out)
@@ -176,7 +195,21 @@ def _job(run_id, home, preset, seed, menu=None, selector="llm", reviewer="llm", 
         sb.table("diet_runs").update({"status": "failed", "error": str(e)[:2000], "progress": "실패",
                                       "updated_at": get_kst_now()}).eq("id", run_id).execute()
     finally:
+        if locals().get("_pctx") is not None:
+            try:
+                locals()["_pctx"].__exit__(None, None, None)
+            except Exception:
+                pass
         CANCEL.discard(run_id)
+        ACTIVE.discard(run_id)
+
+
+def _test_home_ids(sb, prog, home) -> list:
+    """프로그램 설정 test_homes(요양원 이름 일부) → 이 요양원을 뺀 요양원 id 들"""
+    from diet import program
+    names = program.load(prog).get("test_homes") or []
+    homes = sb.table("nursing_homes").select("id,name").execute().data or []
+    return [h["id"] for h in homes if h["id"] != home and any(n in str(h.get("name") or "") for n in names)]
 
 
 def _busy(sb, home):
@@ -204,6 +237,8 @@ class RunRequest(BaseModel):
     agent_mode: str = "rule"            # llm (Stage 1 AI 영역 전문가 — 근거 검색 후 판단·인용) | rule
     facility_plan: bool = False         # 시설 진단의 관리 우선순위(개선안)를 공통 식단 최적화에 반영
     budget_per_meal: Optional[int] = None   # [2026-11-26] 시설 끼니당 식단가(1인 식재료비, 원) — 비우면 pipeline.BUDGET_PER_MEAL
+    program: Optional[str] = None       # [2026-12-03] 실증 프로그램 직접 지정 (비우면 요양원에 연결된 프로그램)
+    test_homes: bool = False            # [2026-12-03] 테스트: 프로그램 설정 test_homes(헤리티지·마리아의집) 어르신을 합쳐서 설계
 
 
 @router.post("/runs")
@@ -222,12 +257,13 @@ def start_run(req: RunRequest, user: dict = Depends(require_staff)):
         "nursing_home_id": home, "status": "queued", "progress": "대기 중", "created_by": user["actor"],
         "params": {"preset": req.preset, "seed": req.seed, "selector": req.selector, "reviewer": req.reviewer, "refiner": req.refiner,
                    "agent_mode": req.agent_mode, "budget_per_meal": req.budget_per_meal,
+                   "program": req.program or None, "test_homes": bool(req.test_homes),
                    "facility_plan": [x["id"] for x in (plan or {}).get("items") or []] or None,
                    "inventory_used": bool(inv and inv[0].get("items")), "preference_used": bool(pref),
                    "start_date": (inv[0].get("start_date") if inv else None),
                    "preference_updated_at": pref[0]["updated_at"] if pref else None}}).execute())
     threading.Thread(target=_job, args=(row["id"], home, req.preset, req.seed, None, req.selector, req.reviewer, req.refiner, req.agent_mode,
-                                        plan, req.budget_per_meal), daemon=True).start()
+                                        plan, req.budget_per_meal, req.program or None, bool(req.test_homes)), daemon=True).start()
     return {"id": row["id"], "status": "queued"}
 
 
@@ -241,11 +277,50 @@ def facility_plan_preview(user: dict = Depends(require_staff)):
             "pref_mult": plan["pref_mult"], "texture_mult": plan["texture_mult"], "avoid_menus": plan["avoid_menus"]}
 
 
+def _mark_lost(sb, runs: list) -> list:
+    """[12/3] '계산 중'인데 오래 소식이 없는 설계 → 실패로 표시 (서버 재시작·절전으로 끊긴 경우 화면이 계속 '계산 중'에 머물지 않게)
+    이 서버에서 돌고 있지 않으면 LOST_MIN 분, 돌고 있는데 진행 문구가 멈췄으면 STALE_MIN 분"""
+    now = datetime.now(timezone.utc)
+    for r in runs:
+        if r.get("status") not in ("queued", "running"):
+            continue
+        try:
+            upd = datetime.fromisoformat(str(r["updated_at"]).replace("Z", "+00:00"))
+            if upd.tzinfo is None:
+                upd = upd.replace(tzinfo=timezone(timedelta(hours=9)))
+        except Exception:
+            continue
+        mins = (now - upd).total_seconds() / 60
+        lost = r["id"] not in ACTIVE and mins > LOST_MIN
+        stuck = mins > STALE_MIN
+        if lost or stuck:
+            msg = ("서버가 다시 시작되었거나 꺼져서 계산이 끊겼습니다" if lost else f"{STALE_MIN}분 넘게 진행이 없어 멈춘 것으로 판단했습니다") \
+                + f" (마지막 단계: {r.get('progress') or '-'}) — 다시 실행해 주세요."
+            try:
+                sb.table("diet_runs").update({"status": "failed", "progress": "실패", "error": msg,
+                                              "updated_at": get_kst_now()}).eq("id", r["id"]).execute()
+                r.update({"status": "failed", "progress": "실패", "error": msg})
+            except Exception:
+                pass
+    return runs
+
+
+@router.get("/programs")
+def programs(user: dict = Depends(require_staff)):
+    """[12/3] 실증 프로그램 목록 + 이 요양원에 연결된 프로그램 (설계 화면의 선택 상자)"""
+    from diet import program
+    sb, home = get_supabase(), user["scope_home"]
+    return {"home_program": program.for_home(sb, home),
+            "programs": [{"name": p["name"], "label": p.get("label"), "version": p.get("version"),
+                          "test_homes": p.get("test_homes") or []} for p in program.all_programs()]}
+
+
 @router.get("/status")
 def status(user: dict = Depends(require_staff)):
     sb, home = get_supabase(), user["scope_home"]
     runs = sb.table("diet_runs").select("id,status,progress,params,created_at,updated_at,approved_at,approved_by,parent_run_id,error,start_date") \
         .eq("nursing_home_id", home).order("created_at", desc=True).limit(12).execute().data or []
+    runs = _mark_lost(sb, runs)
     inv = sb.table("diet_inventory").select("items,start_date,updated_at").eq("nursing_home_id", home).execute().data
     pref = sb.table("diet_preferences").select("updated_at,report").eq("nursing_home_id", home).execute().data
     residents = fetch_all(sb, "elderly_residents", "id", eq={"nursing_home_id": home})
@@ -265,8 +340,10 @@ def status(user: dict = Depends(require_staff)):
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, user: dict = Depends(require_staff)):
     sb, home = get_supabase(), user["scope_home"]
-    return _one(sb.table("diet_runs").select("*").eq("id", run_id).eq("nursing_home_id", home).execute(),
-                "식단 설계 결과를 찾을 수 없습니다.")
+    row = _one(sb.table("diet_runs").select("*").eq("id", run_id).eq("nursing_home_id", home).execute(),
+               "식단 설계 결과를 찾을 수 없습니다.")
+    _mark_lost(sb, [row])
+    return row
 
 
 @router.post("/runs/{run_id}/heritage-compare")

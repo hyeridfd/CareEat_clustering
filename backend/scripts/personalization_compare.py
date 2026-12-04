@@ -327,8 +327,12 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--evals", type=int, default=22650, help="공통 식단 MOEA/D 평가 횟수")
     ap.add_argument("--budget", type=int, default=None, help="끼니당 식단가 (기본: 시스템 기본값)")
+    ap.add_argument("--program", default="default", help="실증 프로그램 설정 (diet/programs: default · gwacheon_2027 · bluefood_2027)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
+    from diet import program
+    program._ACTIVE = program.load(a.program)             # 스크립트는 한 번에 하나라 잠금 없이 지정
+    print(f"실증 프로그램: {program.active()['label']} ({program.active()['hash']})")
     order = [s.strip() for s in a.order.split(",")]
     PE.POLICY = a.policy
     SA.FORCE_ONE_FOR_TARGET = (a.policy == "target1")       # 현재 시스템(M2H)도 같은 정책
@@ -400,7 +404,8 @@ def main():
             "풀이": "배식 단계·대체 패턴 완전 열거 + 제품 종류 집합 열거 + 포장 MILP(scipy.optimize.milp = HiGHS) — 정확해",
             "반복 금지": f"대상 어르신 의무 1개 {SA.FORCED_NO_REPEAT_DAYS}일 · 남는 인분 등 일반 {SA.NO_REPEAT_DAYS}일 · 안전 사유 {SA.SAFETY_NO_REPEAT}일 (M2H·M2HP·M3 같은 값)",
             "최종 검증": "당뇨·고혈압 끼니마다 식약처 식단형 식사관리식품 규격 · 그 외 하루마다 KDRI 2025 · 신장질환 제외 (diet/final_check.py)",
-            "검정": "어르신 단위 짝지은 Wilcoxon 부호순위 (zero_method=zsplit)"}.items()]).to_excel(xw, sheet_name="조건", index=False)
+            "검정": "어르신 단위 짝지은 Wilcoxon 부호순위 (zero_method=zsplit)",
+            "실증 프로그램": f"{program.active()['name']} · {program.active().get('version')} · {program.active()['hash']}"}.items()]).to_excel(xw, sheet_name="조건", index=False)
     print(f"\n저장: {out}")
 
 

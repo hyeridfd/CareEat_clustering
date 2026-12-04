@@ -430,6 +430,9 @@ export default function DietDesign({ facilityPlan = false }) {
   const [useRefine, setUseRefine] = useState(true)  // Stage 2 AI 임상 영양사 어르신별 종합 판단
   const [useAgentAi, setUseAgentAi] = useState(false)  // Stage 1 AI 영역 전문가 (근거 검색 RAG + 판단·인용)
   const [aiStatus, setAiStatus] = useState(null)
+  const [programs, setPrograms] = useState(null)    // [12/3] 실증 프로그램 목록 (과천·블루푸드·기본)
+  const [program, setProgram] = useState('')        // '' = 요양원에 연결된 프로그램
+  const [testHomes, setTestHomes] = useState(false) // 테스트: 헤리티지·마리아의집 어르신 합쳐서
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const timer = useRef(null)
@@ -441,6 +444,8 @@ export default function DietDesign({ facilityPlan = false }) {
     setRunId((cur) => cur || r.data.runs?.find((x) => ['done', 'approved'].includes(x.status))?.id || r.data.runs?.[0]?.id || null)
     return r.data
   }).catch((e) => setErr(errMsg(e)))
+
+  useEffect(() => { api.get('/care/diet/programs').then((r) => setPrograms(r.data)).catch(() => {}) }, [])
 
   const loadRun = (id) => id && api.get(`/care/diet/runs/${id}`, { timeout: 60000 }).then((r) => setRun(r.data)).catch((e) => setErr(errMsg(e)))
 
@@ -472,7 +477,7 @@ export default function DietDesign({ facilityPlan = false }) {
   const start = async () => {
     setErr(''); setBusy(true)
     try {
-      const r = await api.post('/care/diet/runs', { preset, selector: useAi ? 'llm' : 'rule', reviewer: useReview ? 'llm' : 'off', refiner: useRefine ? 'llm' : 'off', agent_mode: useAgentAi ? 'llm' : 'rule', facility_plan: usePlan, budget_per_meal: budget === '' ? null : Number(budget) }, { timeout: 60000 })
+      const r = await api.post('/care/diet/runs', { preset, selector: useAi ? 'llm' : 'rule', reviewer: useReview ? 'llm' : 'off', refiner: useRefine ? 'llm' : 'off', agent_mode: useAgentAi ? 'llm' : 'rule', facility_plan: usePlan, budget_per_meal: budget === '' ? null : Number(budget), program: program || null, test_homes: testHomes }, { timeout: 60000 })
       setRunId(r.data.id)
       await loadStatus()
     } catch (e) { setErr(errMsg(e)) } finally { setBusy(false) }
@@ -503,6 +508,23 @@ export default function DietDesign({ facilityPlan = false }) {
                 className={`px-3 py-1 rounded-lg text-xs font-semibold ${preset === p.key ? 'bg-white text-navy-900 shadow-sm' : 'text-muted'}`}>{p.label}</button>
             ))}
           </div>
+          {programs && (
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-navy-700"
+              title="실증 프로그램 설정(공통 식단 기준·유형·대체찬 끼니·간식)을 고릅니다. 기본은 이 요양원에 연결된 프로그램입니다.">
+              실증 프로그램
+              <select value={program} onChange={(e) => setProgram(e.target.value)} className="rounded-lg border border-navy-100 px-2 py-1 text-xs font-normal">
+                <option value="">이 요양원 기본 ({programs.programs?.find((p) => p.name === programs.home_program)?.label || programs.home_program})</option>
+                {(programs.programs || []).map((p) => <option key={p.name} value={p.name}>{p.label}</option>)}
+              </select>
+            </label>
+          )}
+          {programs && (
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-navy-700"
+              title={`테스트용: ${(programs.programs?.find((p) => p.name === (program || programs.home_program))?.test_homes || []).join('·') || '설정된 시설 없음'} 어르신을 합쳐서 설계합니다 (식단가·재고·선호는 이 요양원 것).`}>
+              <input type="checkbox" checked={testHomes} onChange={(e) => setTestHomes(e.target.checked)} />
+              테스트 어르신(헤리티지+마리아의집)
+            </label>
+          )}
           <label className="flex items-center gap-1.5 text-xs font-semibold text-navy-700"
             title="어르신 1인 한 끼 식재료비 상한입니다 (인건비·운영비 제외). 28일 재료비가 (식단가 × 84끼)를 넘으면 f2 비용 점수가 가파르게 나빠지고, 예산 안(70~100%)이면 벌점이 없습니다. 예산의 70% 아래로 너무 싼 식단에만 약한 벌점이 있습니다. 비우면 기본값(10,000원)을 씁니다.">
             끼니당 식단가
@@ -563,6 +585,8 @@ export default function DietDesign({ facilityPlan = false }) {
                 {x.params?.facility_plan && <span className="ml-1 text-emerald-700" title={`시설 개선안 ${x.params.facility_plan.length}건 반영`}>개선안</span>}
                 {x.status === 'failed' && x.error && <span className="ml-1 text-rose-600" title={x.error}>ⓘ</span>}
                 {x.params?.preset && !x.parent_run_id && <span className="ml-1 text-muted">{PRESETS.find((p) => p.key === x.params.preset)?.label}</span>}
+                {x.params?.program && <span className="ml-1 text-emerald-700">{x.params.program.startsWith('gwacheon') ? '과천' : x.params.program.startsWith('bluefood') ? '블루푸드' : x.params.program}</span>}
+                {x.params?.test_homes && <span className="ml-1 text-amber-700">테스트</span>}
                 {x.params?.budget_per_meal && <span className="ml-1 text-muted" title="끼니당 식단가">{Number(x.params.budget_per_meal).toLocaleString()}원</span>}
               </button>
             ))}
@@ -879,6 +903,14 @@ function MenuTab({ run, onApprove, onEdited, onRerun, setErr }) {
             : <Stat label="한 끼 조화" value={m.harmony?.mean ?? '–'} sub={m.harmony ? `시설 실제 식단 ${m.harmony.model?.ref_real_mean ?? '–'}` : ''} />}
         </div>
         <FinalCheck common={m.final_check} fc={res.final_check} />
+        {res.program && (
+          <p className="mt-2 text-[11px] text-muted">
+            실증 프로그램 <b className="text-navy-900">{res.program.label}</b> · 설정 {res.program.version} ({res.program.hash})
+            {res.program.base_standard_note ? ` · ${res.program.base_standard_note.split(':')[0]}` : ''}
+            {res.program.substitution && typeof res.program.substitution === 'object'
+              ? ` · 대체찬 끼니: ${Object.entries(res.program.substitution).map(([g, ms]) => `${g} ${ms.length ? ms.join('·') : '없음'}`).join(' / ')}` : ''}
+          </p>
+        )}
         <div className="mt-3 flex flex-wrap gap-2 text-xs">
           {selInfo?.candidates?.length > 0 && (
             <button onClick={() => openFold('fold-select')} className="rounded-full bg-violet-50 px-3 py-1 text-violet-800 hover:bg-violet-100">
@@ -1157,6 +1189,7 @@ function ServingTab({ run }) {
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-base font-extrabold text-navy-900">{me.display_name} 님 배식표</h3>
               <span className="badge bg-navy-50 text-navy-700">{me.type}</span>
+              {me.program_type && me.program_type !== '-' && <span className="badge bg-emerald-50 text-emerald-700">{me.program_type}</span>}
               <span className="badge bg-sky-50 text-sky-800">{me.texture}</span>
               {me.no_spicy && <span className="badge bg-sky-50 text-sky-800">매운 음식 불가 · 백김치</span>}
               {(me.diseases || []).map((d) => <span key={d} className="badge bg-slate-100 text-slate-600">{d}</span>)}
@@ -1172,6 +1205,7 @@ function ServingTab({ run }) {
               <span><span className="text-muted text-xs mr-1">대체찬</span><b className="tabular-nums">{me.substitutions}</b><span className="text-xs text-muted">건{Object.keys(me.reasons || {}).length ? ` (${Object.entries(me.reasons).slice(0, 2).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}</span></span>
               <span><span className="text-muted text-xs mr-1">기준 충족</span><b className={`tabular-nums ${okPct >= 90 ? 'text-emerald-700' : 'text-amber-700'}`}>{okPct ?? '–'}%</b></span>
             </div>
+            {me.energy_basis && <p className="mt-1 text-[11px] text-muted">열량 계산: {me.energy_basis}</p>}
 
             <div className="mt-4 mb-2 flex flex-wrap items-center gap-1.5">
               {[1, 2, 3, 4].map((w) => (
@@ -1210,7 +1244,7 @@ function ServingTab({ run }) {
                             return (
                               <td key={sl} className="py-1.5 pr-2">
                                 <span className={`block leading-5 ${sub ? 'text-emerald-800 font-semibold' : form ? 'text-sky-800 font-semibold' : 'text-navy-900'}`}>
-                                  {x.메뉴?.[sl]}
+                                  {x.메뉴표기?.[sl] || x.메뉴?.[sl]}
                                   {sub && <span className="ml-1 rounded bg-emerald-50 px-1 text-[10px] font-semibold text-emerald-700">대체</span>}
                                 </span>
                                 <span className="text-[11px] text-muted tabular-nums">
@@ -1232,6 +1266,31 @@ function ServingTab({ run }) {
                     })}
                   </tbody>
                 </table>
+                {(() => {
+                  const sn = (run.result?.snacks?.by_resident?.[eid] || []).filter((y) => week === 0 || Math.ceil(dayNo(y.day) / 7) === week)
+                  if (!sn.length) return null
+                  const days = [...new Set(sn.map((y) => y.day))]
+                  const times = run.result?.snacks?.times || []
+                  return (
+                    <div className="mt-3">
+                      <p className="text-xs font-bold text-navy-900 mb-1">간식 <span className="font-normal text-muted">(질환 간식 · 하루 {times.length}회 · 하루 영양에 포함)</span></p>
+                      <table className="w-full text-[12px] min-w-[600px]">
+                        <thead><tr className="text-left text-[11px] text-muted border-b border-navy-100"><th className="py-1 pr-2 w-12">일차</th>{times.map((t) => <th key={t} className="py-1 pr-2">{t}</th>)}</tr></thead>
+                        <tbody>
+                          {days.map((d) => (
+                            <tr key={d} className="border-b border-navy-50">
+                              <td className="py-1 pr-2 font-semibold text-navy-900">{d}</td>
+                              {times.map((t) => {
+                                const y = sn.find((z) => z.day === d && z.time === t)
+                                return <td key={t} className="py-1 pr-2">{y?.menu ? <>{y.menu}<span className="ml-1 text-[11px] text-muted tabular-nums">{y.grams}g · {Math.round(y.energy)}kcal{y.portion !== 1 ? ` ×${y.portion}` : ''}</span></> : <span className="text-amber-700">{y?.note || '–'}</span>}</td>
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                })()}
                 <p className="mt-2 text-[11px] text-muted">
                   <span className="text-emerald-700 font-semibold">초록·대체</span> 고령친화식품 대체(1인분 그대로) · <span className="text-sky-800 font-semibold">파랑</span> 죽·백김치 등 식사형태 변경 ·
                   배식량은 기본 1인분이고 다를 때만 <span className="text-amber-700 font-semibold">×0.5</span>처럼 표시 · ⚠ 배식량 조정으로도 못 맞춘 기준이 있는 끼니(마우스를 올리면 어떤 영양소인지 보여요)

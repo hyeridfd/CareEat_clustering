@@ -1,0 +1,116 @@
+{
+  "name": "bluefood_2027",
+  "label": "블루푸드 실증 (영양사 X · 클러스터 유형)",
+  "version": "2026-12-03",
+  "homes_match": [
+    "헤리티지",
+    "마리아"
+  ],
+  "base_standard": "kdri",
+  "typing": "cluster",
+  "types": {
+    "C1": {
+      "label": "C1 영양 양호",
+      "rule": "임시: 아래 C2·C3 아님"
+    },
+    "C2": {
+      "label": "C2 저체중·영양위험",
+      "rule": "임시: BMI 18.5 미만 또는 MNA-SF 11점 이하"
+    },
+    "C3": {
+      "label": "C3 저작곤란·조정식",
+      "rule": "임시: 다진식·갈은식(찬)"
+    }
+  },
+  "cluster_model": null,
+  "substitution": {
+    "C1": [
+      "점심"
+    ],
+    "C2": [
+      "점심",
+      "저녁"
+    ],
+    "C3": [
+      "점심",
+      "저녁"
+    ]
+  },
+  "products": "products.json",
+  "products_note": "블루푸드 제품 목록(초이스엔 2종 + 블루푸드 고령친화우수식품) 받으면 products_bluefood.json 으로 교체",
+  "snacks": {
+    "per_day": 2,
+    "times": [
+      "오전간식",
+      "오후간식"
+    ],
+    "kcal_target": 150,
+    "kcal_range": [
+      80,
+      250
+    ],
+    "source": "pool_간식",
+    "no_repeat_days": 7,
+    "rules": {
+      "당뇨": {
+        "max_sugar": 5,
+        "max_sat_fat": 2
+      },
+      "고혈압": {
+        "max_sodium": 100,
+        "max_sat_fat": 2
+      },
+      "치매": {
+        "prefer_brain": true,
+        "max_sodium": 150,
+        "max_sat_fat": 2
+      },
+      "일반": {
+        "max_sugar": 15,
+        "max_sodium": 150,
+        "max_sat_fat": 2
+      }
+    },
+    "_note": "임시(연구팀 확인 필요) — 블루푸드 간식 목록을 받으면 교체"
+  },
+  "dietitian": false,
+  "energy": {
+    "kcal_per_kg": 30,
+    "underweight_bmi": 18.5,
+    "underweight_kcal_per_kg": null,
+    "note": "개인 끼니 목표 = 체중(BMI 25 이상은 조정체중) × kcal_per_kg ÷ 3 · 질환(당뇨·고혈압)은 식약처 500~800 kcal 안 · 허용 ±10% · 체중 없으면 BMI 점수로 KDRI 범위 안. 저체중 계수는 연구팀 확정 후 underweight_kcal_per_kg 에 (예: 32~35)"
+  },
+  "test_homes": [
+    "헤리티지",
+    "마리아"
+  ],
+  "product_rules": {
+    "_note": "임시(연구팀 확인 필요) — C2: 저체중·영양위험(고혈압이면 저나트륨), C3: 연화식(치매면 오메가3·비타민B)",
+    "C2": {
+      "min_protein": 10,
+      "prefer_tags": [
+        "고단백",
+        "고열량"
+      ]
+    },
+    "C2+고혈압": {
+      "max_sodium": 600,
+      "prefer_tags": [
+        "저나트륨"
+      ]
+    },
+    "C3": {
+      "require_tags": [
+        "연화식"
+      ]
+    },
+    "C3+치매": {
+      "prefer_tags": [
+        "오메가3",
+        "비타민B"
+      ]
+    }
+  },
+  "substitution_note": "임시: 문서 기준(C1 하루 1회, C2·C3 하루 2회) — 연구팀 '클러스터 × 질환 → 제품 기준 → 횟수' 표 확정 후 수정",
+  "cluster_note": "시범 클러스터 결과를 diet/data/clusters/bluefood_pilot.csv (열: elderly_id, cluster) 로 넣고 cluster_model 에 'clusters/bluefood_pilot.csv' — 없으면 임시 규칙"
+}

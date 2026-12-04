@@ -129,7 +129,7 @@ def _why_key(w: str) -> str:
     return "dementia" if head.startswith("치매") else "safety" if head.startswith("안전") else head
 
 
-_PRODUCTS = None
+_PRODUCTS: dict = {}          # [12/3] 제품 표 경로별 캐시 (실증 프로그램마다 제품 표가 다를 수 있음)
 
 
 def _num(v):
@@ -207,15 +207,20 @@ def _fiber_per_g(nut: str = "fiber") -> dict:
     return _PER_G[nut]
 
 
-def load_products(path: str = PRODUCT_XLSX) -> dict:
-    """{대체 칸: [제품 dict(1회 배식량 기준)]}"""
-    global _PRODUCTS
-    if _PRODUCTS is not None:
-        return _PRODUCTS
+def load_products(path: str | None = None) -> dict:
+    """{대체 칸: [제품 dict(1회 배식량 기준)]} — path 없으면 지금 실증 프로그램의 제품 표"""
+    if path is None:
+        try:
+            from .program import products_path
+            path = products_path()
+        except Exception:
+            path = PRODUCT_XLSX
+    if path in _PRODUCTS:
+        return _PRODUCTS[path]
     if not os.path.exists(path):
         print(f"  [대체찬] ⚠ {path} 없음 → 대체 생략")
-        _PRODUCTS = {}
-        return _PRODUCTS
+        _PRODUCTS[path] = {}
+        return _PRODUCTS[path]
     out, skipped, other = {}, [], []
     for r in _read_product_table(path):
         slot = r["slot"]
@@ -247,7 +252,7 @@ def load_products(path: str = PRODUCT_XLSX) -> dict:
             "brain": any(k in r["name"] for k in BRAIN_PRODUCT_KW),
         })
         out.setdefault(slot, []).append(item)
-    _PRODUCTS = out
+    _PRODUCTS[path] = out
     print(f"  [대체찬] {os.path.basename(path)} → 사용 { {k: len(v) for k, v in out.items()} }")
     if skipped:
         print(f"  [대체찬] 영양값 부족 제외 {len(skipped)}개: {', '.join(skipped)}")
@@ -508,7 +513,8 @@ def substitute_agent(state: MealPlanState) -> dict:
         """allowed = {(일차, 끼니): {제품명…}} — 주면 그 끼니에는 이 제품들만 쓴다 (안전 교체는 예외)"""
         personal_menus, subs, safety_flags = {}, [], []
         for p in patients:
-            target = is_target(p)
+            from .program import is_sub_meal, is_sub_person
+            target = is_sub_person(p)                              # [12/3] 실증 프로그램 유형별 대체 끼니
             if not target and not getattr(p, "avoid", None):
                 continue
             so = not target                                   # 질환 대상이 아니면 안전 사유로만 대체
@@ -528,8 +534,13 @@ def substitute_agent(state: MealPlanState) -> dict:
                         items.append(no_rice)
                     else:
                         items.append(pool_index.get((cat_of[s], name), {"menu_name": name, **{k: 0 for k in NUT_KEYS}}))
-                base_v, base_why = _violation(items, p, base, ratio, prefs, so)
-                forced = bool(target and FORCE_ONE_FOR_TARGET)
+                from .program import active as _prog_active
+                if isinstance(_prog_active().get("substitution"), dict) and not is_sub_meal(p, r["끼니"]):
+                    so_m = True                                   # [12/3] 실증 프로그램: 대체 끼니가 아니면 안전 사유로만
+                else:
+                    so_m = so
+                base_v, base_why = _violation(items, p, base, ratio, prefs, so_m)
+                forced = bool(target and FORCE_ONE_FOR_TARGET and is_sub_meal(p, r["끼니"]))
                 if base_v <= 0 and not forced:
                     if getattr(p, "avoid", None):
                         for s_, m_ in zip(SLOTS, items):
@@ -558,7 +569,8 @@ def substitute_agent(state: MealPlanState) -> dict:
                         gap = SAFETY_NO_REPEAT if unsafe else (FORCED_NO_REPEAT_DAYS if must else NO_REPEAT_DAYS)
                         if relax:
                             gap = 0
-                        for prod in products.get(pslot, []):
+                        from .program import filter_products as _fp
+                        for prod in _fp(p, products.get(pslot, [])):     # [12/3] 유형별 제품 기준
                             nm = prod["menu_name"]
                             if nm in used_now or (nm in last_used and day - last_used[nm] < gap):
                                 continue
@@ -569,7 +581,7 @@ def substitute_agent(state: MealPlanState) -> dict:
                             if SODIUM_UP_MAX is not None and _v(prod.get("sodium")) - _v(items[i].get("sodium")) > SODIUM_UP_MAX:
                                 continue
                             trial = items[:i] + [prod] + items[i + 1:]
-                            tv, t_why = _violation(trial, p, base, ratio, prefs, so)
+                            tv, t_why = _violation(trial, p, base, ratio, prefs, so_m)
                             gain = cur_v - tv
                             if not must:                         # 의무 교체는 아래 조건 없이 '가장 덜 나빠지는' 제품
                                 if REQUIRE_RESOLVE and not unsafe and \
@@ -596,7 +608,7 @@ def substitute_agent(state: MealPlanState) -> dict:
                     items[i] = prod
                     changes[slot] = prod["menu_name"]
                     last_used[prod["menu_name"]] = day
-                    cur_v, cur_why = _violation(items, p, base, ratio, prefs, so)
+                    cur_v, cur_why = _violation(items, p, base, ratio, prefs, so_m)
                     cur_g = _guard(items, p, ratio)
                     subs.append({
                         "name": p.name, "type": p.disease_type_label + ("·치매" if getattr(p, "dementia", False) else ""),

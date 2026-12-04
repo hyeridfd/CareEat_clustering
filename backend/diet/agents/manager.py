@@ -159,7 +159,15 @@ def synthesize(assessments: list, age: int) -> dict:
     # 우선순위: Level 1(안전성) 먼저, 그 안과 Level 2(영양 중재)는 S 순
     #   [2026-11-10] Level 2 는 파레토 묶음(심각도·시급성·개선 가능성) → 같은 묶음 안에서 S 순
     issues = rank_priorities([i.to_dict() for a in assessments if a.active for i in a.issues])
-    return {"target_energy": e, "constraints": chosen, "specs": [x.to_dict() for x in specs],
+    basis = body.outputs.get("energy_basis")
+    if basis:
+        if e != body.outputs.get("energy_by_weight") and dlo and dhi:
+            basis += f" → 질환 규격 범위({dlo:.0f}~{dhi:.0f} kcal) 안으로 {e:.0f} kcal"
+        basis += f" · 허용 범위 {chosen['energy_min']['value']:.0f}~{chosen['energy_max']['value']:.0f} kcal (±10%)" \
+            if by_weight and chosen.get("energy_min") and chosen.get("energy_max") else ""
+    else:
+        basis = (f"체중 없음 → BMI 점수로 {lo:.0f}~{hi:.0f} kcal 범위 안에서 {e:.0f} kcal" if (lo and hi) else f"{e:.0f} kcal")
+    return {"target_energy": e, "energy_basis": basis, "constraints": chosen, "specs": [x.to_dict() for x in specs],
             "avoid": [x.to_dict() for x in avoid], "priorities": issues,
             "notes": [n for a in assessments if a.active for n in a.notes]}
 

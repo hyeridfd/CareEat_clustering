@@ -256,7 +256,7 @@ def _avg(days: list) -> dict:
             "group_days": {g: sum(1 for d in days if g in d["dds_groups"]) for g in GROUPS}}
 
 
-def assess_design(records: list, pool: dict, by_res: dict, profiles: list, meta: dict, resolve) -> dict:
+def assess_design(records: list, pool: dict, by_res: dict, profiles: list, meta: dict, resolve, snacks: dict | None = None) -> dict:
     """설계 결과 → 공통 식단(1인분) · 어르신별 하루 영양 품질
     resolve(칸, 메뉴명) → 메뉴 dict (풀·제품·죽·백김치)"""
     dn = lambda d: int(re.sub(r"\D", "", str(d)) or 0)
@@ -288,6 +288,13 @@ def assess_design(records: list, pool: dict, by_res: dict, profiles: list, meta:
                 g = _num(x.get(s))
                 if g > 0:
                     D["items"].append((resolve(s, (x.get("메뉴") or {}).get(s)), g))
+        for x in ((snacks or {}).get("by_resident") or {}).get(p.name, []):     # [12/3] 간식 포함
+            if x.get("menu") and x["day"] in per_day:
+                D = per_day[x["day"]]
+                for k in SRV_COL:
+                    D["mac"][k] += _num(x.get(k))
+                if x.get("_item"):
+                    D["items"].append((x["_item"], _num(x.get("grams"))))
         out = []
         for d in sorted(per_day, key=dn):
             D = per_day[d]
